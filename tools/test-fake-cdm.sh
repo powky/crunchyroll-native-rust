@@ -14,6 +14,6 @@ mkdir -p "$out/luna"
 $CC -O1 -shared -fPIC -Wl,-soname,libluna-service2.so.3 -o "$out/luna/libluna-service2.so.3" crates/tv/tests/fake_luna/fake_luna.c
 $CXX -std=c++17 -O1 -shared -fPIC -DFAKE_LUNA -o "$out/libfake-luna-widevine-wrapper.so" \
 	crates/player/tests/fake_cdm/fake_cdm.cpp -L"$out/luna" -l:libluna-service2.so.3 -lpthread
-CRUNCHY_FAKE_CDM="$out/libfake-widevine-wrapper.so" cargo test -p crunchy-player --test fake_cdm -- --nocapture
+CRUNCHY_FAKE_CDM="$out/libfake-widevine-wrapper.so" cargo test -p crunchy-player --features fake-cdm --test fake_cdm -- --nocapture
 LD_LIBRARY_PATH="$out/luna" CRUNCHY_FAKE_LUNA_CDM="$out/libfake-luna-widevine-wrapper.so" \
-	cargo test -p crunchy-tv --bin crunchy luna -- --nocapture
+	cargo test -p crunchy-tv --features fake-cdm --bin crunchy luna -- --nocapture

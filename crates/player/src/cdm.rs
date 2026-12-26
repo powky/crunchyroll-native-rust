@@ -31,14 +31,12 @@ use anyhow::{Context, Result, anyhow, bail};
 use crate::Subsample;
 use crate::dl::Library;
 
-/// webOS 5–22: LG's Chromium CDM adapter.
-const LEGACY_LIBRARIES: &[&str] = &["libwvcdm_shared.so", "/usr/lib/libwvcdm_shared.so"];
-/// webOS 23 on: the same interface in front of the Widevine service.
-const WRAPPER_LIBRARIES: &[&str] = &[
-    "libwidevine-wrapper.so.1",
-    "libwidevine-wrapper.so",
-    "/usr/lib/libwidevine-wrapper.so.1",
-    "/usr/lib/libwidevine-wrapper.so",
+/// The TV's own Widevine libraries, by their full path in the firmware, the one this app was built on first. Nothing
+/// else is ever loaded: the video stays between the license server, LG's library and the TV's secure decoder.
+const LIBRARIES: &[(&str, Backend)] = &[
+    ("/usr/lib/libwvcdm_shared.so", Backend::Legacy),
+    ("/usr/lib/libwidevine-wrapper.so.1", Backend::Wrapper),
+    ("/usr/lib/libwidevine-wrapper.so", Backend::Wrapper),
 ];
 const KEY_SYSTEM: &str = "com.widevine.alpha";
 const INTERFACE: i32 = 10;
@@ -60,10 +58,6 @@ pub enum Backend {
 }
 
 impl Backend {
-    fn from_path(path: &str) -> Backend {
-        if path.contains("wrapper") { Backend::Wrapper } else { Backend::Legacy }
-    }
-
     pub fn describe(self) -> &'static str {
         match self {
             Backend::Legacy => "libwvcdm_shared (webOS 5–22)",
@@ -96,55 +90,71 @@ pub struct PipelineDrm {
     pub drm_type: Option<String>,
 }
 
-/// Overrides for what [`Backend`] picks, for trying things on a TV without rebuilding: `drm.json` in the app's data
-/// folder (see [`Config::from_json`]), read once at start.
-#[derive(Clone, Debug, Default)]
+/// How to talk to a TV this app wasn't tested on, without rebuilding it: `drm.json` in the app's data folder, read once
+/// at start. It only says which of the TV's own two libraries to use and how the media pipeline is told about the
+/// protected video. On purpose it can't name another library or ask for less protection than the TV's default.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Config {
-    /// a library to load instead of looking for the two known ones (a name or a path)
-    pub library: Option<String>,
-    pub hardware_secure_codecs: Option<bool>,
+    /// only this one of the TV's libraries
+    backend: Option<Backend>,
     /// 0 leaves `svpVersion` out of the load payload
-    pub svp_version: Option<u32>,
+    svp_version: Option<u32>,
     /// an empty one leaves `drm` out of the load payload
-    pub drm_type: Option<String>,
+    drm_type: Option<String>,
 }
 
 impl Config {
-    /// `{"library": "libwidevine-wrapper.so", "hardwareSecureCodecs": true, "svpVersion": 40, "drmType":
-    /// "WIDEVINE_MODULAR"}`, every key optional (`CRUNCHY_CDM_LIBRARY` in the environment also sets the library).
-    pub fn from_json(json: &serde_json::Value) -> Config {
-        let text = |key: &str| json.get(key).and_then(|value| value.as_str()).map(String::from);
+    /// `{"library": "libwidevine-wrapper.so", "svpVersion": 40, "drmType": "WIDEVINE_MODULAR"}`, every key optional.
+    fn from_json(json: &serde_json::Value) -> Config {
+        let backend = json.get("library").and_then(|value| value.as_str()).and_then(|name| {
+            let backend = match name {
+                "libwvcdm_shared.so" => Some(Backend::Legacy),
+                "libwidevine-wrapper.so" => Some(Backend::Wrapper),
+                _ => None,
+            };
+            if backend.is_none() {
+                eprintln!("cdm: drm.json's library isn't one of the TV's own; ignored");
+            }
+            backend
+        });
         Config {
-            library: text("library").filter(|library| !library.is_empty()),
-            hardware_secure_codecs: json.get("hardwareSecureCodecs").and_then(|value| value.as_bool()),
-            svp_version: json.get("svpVersion").and_then(|value| value.as_u64()).map(|value| value as u32),
-            drm_type: text("drmType"),
+            backend,
+            svp_version: json.get("svpVersion").and_then(|value| value.as_u64()).and_then(|value| value.try_into().ok()),
+            drm_type: json.get("drmType").and_then(|value| value.as_str()).map(String::from),
         }
     }
 
     /// Reads `path` if it's there; a file that doesn't parse is reported and ignored.
-    pub fn from_file(path: &std::path::Path) -> Option<Config> {
-        let bytes = std::fs::read(path).ok()?;
-        match serde_json::from_slice::<serde_json::Value>(&bytes) {
-            Ok(json) => Some(Config::from_json(&json)),
+    pub fn from_file(path: &std::path::Path) -> Config {
+        let Ok(bytes) = std::fs::read(path) else { return Config::default() };
+        match serde_json::from_slice(&bytes) {
+            Ok(json) => Config::from_json(&json),
             Err(error) => {
                 eprintln!("cdm: {} isn't valid JSON ({error}); ignored", path.display());
-                None
+                Config::default()
             }
         }
+    }
+
+    /// The pipeline's fields for `backend`, with this file's in place of the usual ones.
+    fn pipeline(&self, backend: Backend) -> PipelineDrm {
+        let mut drm = backend.pipeline();
+        if let Some(version) = self.svp_version {
+            drm.svp_version = (version != 0).then_some(version);
+        }
+        if let Some(kind) = &self.drm_type {
+            drm.drm_type = (!kind.is_empty()).then(|| kind.clone());
+        }
+        drm
     }
 }
 
 static CONFIG: OnceLock<Config> = OnceLock::new();
 
-/// Sets the overrides (once, before the first playback); later calls are ignored.
+/// Sets what `drm.json` says (once, before the first playback); later calls are ignored.
 pub fn configure(config: Config) {
-    if config.library.is_some()
-        || config.hardware_secure_codecs.is_some()
-        || config.svp_version.is_some()
-        || config.drm_type.is_some()
-    {
-        eprintln!("cdm: overrides {config:?}");
+    if config != Config::default() {
+        eprintln!("cdm: drm.json says {config:?}");
     }
     let _ = CONFIG.set(config);
 }
@@ -208,8 +218,10 @@ pub struct Widevine {
     next_promise: u32,
 }
 
-// every call into the CDM goes through `Shared::with_cdm`, under one lock
+// every call into the CDM goes through `Shared`, one at a time on the CDM's thread; the host is only freed (never
+// read) from here
 unsafe impl Send for Widevine {}
+unsafe impl Sync for Widevine {}
 
 impl Widevine {
     pub fn new() -> Result<Widevine> {
@@ -240,7 +252,7 @@ impl Widevine {
         *shared.cdm.lock().unwrap() = Cdm(cdm);
         let widevine = Widevine { shared, host, session: None, next_promise: 1 };
         // no distinctive identifier, no persistent state; hardware-secure codecs as the backend wants them
-        let secure = config().hardware_secure_codecs.unwrap_or(module.backend.hardware_secure_codecs());
+        let secure = module.backend.hardware_secure_codecs();
         eprintln!("cdm: {} {}, hardware-secure codecs {secure}", module.backend.describe(), module.version_text());
         widevine.shared.with_cdm(move |cdm| unsafe { ((*(*cdm).vtable).initialize)(cdm, false, false, secure) });
         match widevine.shared.wait_for(|event| matches!(event, Event::Initialized(_)), INITIALIZE_TIMEOUT)? {
@@ -261,15 +273,7 @@ impl Widevine {
 
     /// What the media pipeline has to be told about the samples [`Widevine::decrypt`] hands back.
     pub fn pipeline_drm() -> PipelineDrm {
-        let mut drm = module().map(|module| module.backend.pipeline()).unwrap_or_default();
-        let config = config();
-        if let Some(version) = config.svp_version {
-            drm.svp_version = (version != 0).then_some(version);
-        }
-        if let Some(kind) = &config.drm_type {
-            drm.drm_type = (!kind.is_empty()).then(|| kind.clone());
-        }
-        drm
+        module().map(|module| config().pipeline(module.backend)).unwrap_or_default()
     }
 
     /// The license server's service certificate, for privacy mode (requests encrypted to it).
@@ -344,6 +348,11 @@ impl Widevine {
             Event::Message { message, .. } => Some(message),
             _ => None,
         }
+    }
+
+    /// Runs `work` on the CDM's thread, where [`Widevine::decrypt`] doesn't have to cross over for each sample.
+    pub fn on_its_thread<T: Send>(&self, work: impl FnOnce() -> T + Send) -> Result<T> {
+        self.shared.run(work).context("the CDM is gone")
     }
 
     /// The sample as the pipeline takes it: for video, wrapped for the secure path.
@@ -434,18 +443,17 @@ impl Module {
 
 type GetHost = unsafe extern "C" fn(i32, *mut c_void) -> *mut c_void;
 
-/// The libraries to try, in order: the one `drm.json` or `CRUNCHY_CDM_LIBRARY` names, else the legacy library (what
-/// this app was proven on), then the wrapper.
+/// The libraries to try, in order.
 fn candidates() -> Vec<(String, Backend)> {
-    let named = std::env::var("CRUNCHY_CDM_LIBRARY").ok().filter(|name| !name.is_empty()).or_else(|| config().library.clone());
-    if let Some(name) = named {
-        let backend = Backend::from_path(&name);
-        return vec![(name, backend)];
+    // the tests' stand-in for LG's library (tools/test-fake-cdm.sh); the feature is never on in the app
+    #[cfg(feature = "fake-cdm")]
+    if let Ok(name) = std::env::var("CRUNCHY_FAKE_CDM") {
+        return vec![(name, Backend::Wrapper)];
     }
-    LEGACY_LIBRARIES
+    LIBRARIES
         .iter()
-        .map(|name| (name.to_string(), Backend::Legacy))
-        .chain(WRAPPER_LIBRARIES.iter().map(|name| (name.to_string(), Backend::Wrapper)))
+        .filter(|(_, backend)| config().backend.is_none_or(|only| only == *backend))
+        .map(|(name, backend)| (name.to_string(), *backend))
         .collect()
 }
 
@@ -1028,3 +1036,37 @@ unsafe extern "C" fn host_request_storage_id(host: *mut Host, version: u32) {
 }
 
 unsafe extern "C" fn host_noop(_: *mut Host) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(json: &str) -> Config {
+        Config::from_json(&serde_json::from_str(json).unwrap())
+    }
+
+    #[test]
+    fn drm_json_only_picks_among_the_tvs_own_libraries() {
+        assert_eq!(config(r#"{"library": "libwidevine-wrapper.so"}"#).backend, Some(Backend::Wrapper));
+        assert_eq!(config(r#"{"library": "libwvcdm_shared.so"}"#).backend, Some(Backend::Legacy));
+        for other in ["/media/developer/libwvcdm_shared.so", "libwidevine-wrapper.so.evil", "../libwvcdm_shared.so", ""] {
+            assert_eq!(Config::from_json(&serde_json::json!({ "library": other })), Config::default(), "{other}");
+        }
+        assert!(LIBRARIES.iter().all(|(path, _)| path.starts_with("/usr/lib/")), "only the firmware's");
+    }
+
+    #[test]
+    fn drm_json_cant_ask_for_less_protection() {
+        assert_eq!(config(r#"{"hardwareSecureCodecs": false}"#), Config::default());
+        assert!(Backend::Wrapper.hardware_secure_codecs());
+    }
+
+    #[test]
+    fn drm_json_says_how_the_pipeline_is_told() {
+        assert_eq!(config("{}").pipeline(Backend::Legacy), PipelineDrm::default());
+        assert_eq!(config("{}").pipeline(Backend::Wrapper).svp_version, Some(40));
+        let plain = config(r#"{"svpVersion": 0, "drmType": ""}"#);
+        assert_eq!(plain.pipeline(Backend::Wrapper), PipelineDrm::default());
+        assert_eq!(config(r#"{"svpVersion": 30}"#).pipeline(Backend::Wrapper).svp_version, Some(30));
+    }
+}

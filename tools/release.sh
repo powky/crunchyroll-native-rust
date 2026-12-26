@@ -12,6 +12,11 @@ if grep -a -q "M0 156.80C0 168.23" build/app/crunchy; then
 	echo "the release binary has SF Symbols in it" >&2
 	exit 1
 fi
+# the tests' way to load a stand-in for LG's Widevine library must never ship
+if grep -a -q "CRUNCHY_FAKE_CDM" build/app/crunchy; then
+	echo "the release binary was built with the fake-cdm feature" >&2
+	exit 1
+fi
 cp LICENSE THIRD-PARTY-NOTICES.md build/app/
 # the license texts that go with the code and assets the binary carries, and every crate's license
 mkdir -p build/app/licenses

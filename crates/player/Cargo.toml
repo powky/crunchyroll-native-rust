@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# tests only: the CDM host against a stand-in for LG's library (tools/test-fake-cdm.sh); release.sh refuses it
+fake-cdm = []
+
 [dependencies]
 anyhow = "1.0.104"
 libc = "0.2.191"

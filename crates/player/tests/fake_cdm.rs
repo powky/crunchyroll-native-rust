@@ -1,7 +1,7 @@
 //! cdm.rs against a stand-in for LG's Widevine library (tests/fake_cdm/fake_cdm.cpp), on a computer. Skipped unless
 //! `CRUNCHY_FAKE_CDM` names the built library: `tools/test-fake-cdm.sh` builds it and runs this.
 
-#![cfg(target_os = "linux")]
+#![cfg(all(target_os = "linux", feature = "fake-cdm"))]
 
 use std::ffi::CString;
 use std::time::Duration;
@@ -41,10 +41,7 @@ fn a_whole_session_on_the_fake_wrapper() {
         eprintln!("CRUNCHY_FAKE_CDM not set: skipped (tools/test-fake-cdm.sh runs it)");
         return;
     };
-    // what drm.json's "library" would do, through the environment
-    unsafe { std::env::set_var("CRUNCHY_CDM_LIBRARY", &library) };
-
-    assert_eq!(Widevine::backend().unwrap(), Backend::Wrapper, "a library named *wrapper* is the newer backend");
+    assert_eq!(Widevine::backend().unwrap(), Backend::Wrapper);
     assert_eq!(Widevine::version().unwrap(), "fake-17.1.1");
     assert_eq!(counter(&library, "fake_cdm_module_initialized"), 1, "InitializeCdmModule_10 is called once");
     assert_eq!(

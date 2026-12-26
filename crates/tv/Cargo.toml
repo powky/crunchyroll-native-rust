@@ -4,6 +4,10 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 
+[features]
+# tests only (tools/test-fake-cdm.sh)
+fake-cdm = ["crunchy-player/fake-cdm"]
+
 [dependencies]
 anyhow = "1.0.104"
 base64 = "0.22"

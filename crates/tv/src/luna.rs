@@ -141,7 +141,7 @@ static KEEP: [unsafe extern "C" fn(*const c_char, *mut *mut c_void, *mut c_void)
 static KEEP_PUB_PRIV: [unsafe extern "C" fn(*const c_char, *mut *mut c_void, bool, *mut c_void) -> bool; 1] =
     [LSRegisterPubPriv];
 
-#[cfg(test)]
+#[cfg(all(test, feature = "fake-cdm"))]
 mod tests {
     use std::ffi::CString;
 
@@ -165,7 +165,7 @@ mod tests {
             eprintln!("CRUNCHY_FAKE_LUNA_CDM not set: skipped (tools/test-fake-cdm.sh runs it)");
             return;
         };
-        unsafe { std::env::set_var("CRUNCHY_CDM_LIBRARY", &library) };
+        unsafe { std::env::set_var("CRUNCHY_FAKE_CDM", &library) };
         let cdm = crunchy_player::cdm::Widevine::new();
         assert!(cdm.is_ok(), "the CDM was made: {:?}", cdm.err());
         assert_eq!(counter("libluna-service2.so.3", "fake_luna_refused"), 1, "the wrapper's name was tried first");
