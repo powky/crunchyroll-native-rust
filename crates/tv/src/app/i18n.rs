@@ -357,6 +357,7 @@ static ENTRIES: &[[&str; 6]] = &[
         "„Intro überspringen“ anzeigen", "Mostra «Salta intro»"],
     ["Controls size", "Tamaño de los controles", "Tamanho dos controles", "Taille des commandes", "Größe der Steuerung",
         "Dimensione dei controlli"],
+    ["Button names", "Nombres de los botones", "Nomes dos botões", "Noms des boutons", "Tastennamen", "Nomi dei pulsanti"],
     ["First row", "Primera fila", "Primeira fileira", "Première rangée", "Erste Reihe", "Prima riga"],
     ["Interface", "Interfaz", "Interface", "Interface", "Oberfläche", "Interfaccia"],
     ["Clock", "Reloj", "Relógio", "Horloge", "Uhr", "Orologio"],

@@ -43,6 +43,11 @@ pub enum Input {
 pub trait App {
     /// Draws a frame. Returns `false` to quit.
     fn frame(&mut self, gfx: &mut Renderer, input: &[Input]) -> bool;
+    /// How long until something on screen changes at a moment known beforehand (the next subtitle), so a screen at
+    /// rest is drawn again right then.
+    fn next_change(&self) -> Option<std::time::Duration> {
+        None
+    }
 }
 
 /// The app's id on the TV (`pkg/appinfo.json`): its data folder, its window and its media pipeline go by it.

@@ -27,7 +27,8 @@ pub struct Settings {
     pub(crate) path: PathBuf,
     /// adaptive (follows the network, up to 1080p: Crunchyroll has nothing taller), 1080p, 720p, 480p, 360p, 240p
     pub video_quality: String,
-    /// softsub (drawn by the app where its font has the language, else burned in) or hardsub (always burned in)
+    /// hardsub (burned into the picture, as Crunchyroll styles them) or softsub (drawn by the app where its font has
+    /// the language, else burned in)
     pub subtitles: String,
     /// seek thumbnails (for the player)
     pub previews: bool,
@@ -41,6 +42,8 @@ pub struct Settings {
     pub subtitle_colour: String,
     /// the player's controls drawn smaller
     pub small_controls: bool,
+    /// the focused button's name shows under it in the player
+    pub button_names: bool,
     /// detailed log lines in crunchy.log (also `CRUNCHY_DEBUG=1`)
     pub debug_log: bool,
     /// "continue watching" first on the home, else second
@@ -67,13 +70,14 @@ impl Default for Settings {
         Settings {
             path: PathBuf::new(),
             video_quality: "adaptive".into(),
-            subtitles: "softsub".into(),
+            subtitles: "hardsub".into(),
             previews: true,
             skip_for: 10,
             subtitle_size: "normal".into(),
             subtitle_delay_ms: 0,
             subtitle_colour: "white".into(),
             small_controls: false,
+            button_names: false,
             debug_log: false,
             continue_first: false,
             lite: false,
@@ -101,12 +105,9 @@ impl Settings {
         settings
     }
 
-    /// One-time changes to saved settings. 1: subtitles drawn by the app (the setting existed, but nothing read it:
-    /// every choice played burned-in ones, so it's set to the new default), and 4K, never played (Crunchyroll's
-    /// streams stop at 1080p), is 1080p.
+    /// One-time changes to saved settings. 1: 4K, never played (Crunchyroll's streams stop at 1080p), is 1080p.
     fn migrate(&mut self) {
         if self.version < 1 {
-            self.subtitles = "softsub".into();
             if self.video_quality == "2160p" {
                 self.video_quality = "1080p".into();
             }
@@ -148,6 +149,7 @@ enum Row {
     SubtitleTiming,
     SubtitleColour,
     ControlsSize,
+    ButtonNames,
     DebugLog,
     FirstRow,
     Interface,
@@ -173,6 +175,7 @@ impl Row {
             Row::SubtitleTiming => t("Subtitle timing"),
             Row::SubtitleColour => t("Subtitle colour"),
             Row::ControlsSize => t("Controls size"),
+            Row::ButtonNames => t("Button names"),
             Row::DebugLog => t("Detailed log"),
             Row::FirstRow => t("First row"),
             Row::Interface => t("Interface"),
@@ -198,6 +201,7 @@ impl Row {
             Row::SubtitleTiming => Icon::Clock,
             Row::SubtitleColour => Icon::Sparkles,
             Row::ControlsSize => Icon::TextSize,
+            Row::ButtonNames => Icon::Info,
             Row::DebugLog => Icon::Info,
             Row::FirstRow => Icon::Rows,
             Row::Interface => Icon::Sparkles,
@@ -282,12 +286,15 @@ pub fn subtitle_delays() -> Vec<(String, String)> {
 const CONTENT_LANGUAGES: [&str; 11] =
     ["ar-SA", "de-DE", "en-US", "es-419", "es-ES", "fr-FR", "it-IT", "pt-BR", "pt-PT", "ru-RU", "hi-IN"];
 
-fn sections() -> Vec<(&'static str, Vec<Row>)> {
+fn sections(settings: &Settings) -> Vec<(&'static str, Vec<Row>)> {
+    let mut playback = vec![Row::Quality, Row::Subtitles];
+    // burned-in subtitles are part of the picture: there's nothing to set about them
+    if settings.subtitles == "softsub" {
+        playback.extend([Row::SubtitleSize, Row::SubtitleTiming, Row::SubtitleColour]);
+    }
+    playback.extend([Row::Previews, Row::SkipFor, Row::ControlsSize, Row::ButtonNames]);
     vec![
-        (
-            t("PLAYBACK"),
-            vec![Row::Quality, Row::Subtitles, Row::SubtitleSize, Row::SubtitleTiming, Row::SubtitleColour, Row::Previews, Row::SkipFor, Row::ControlsSize],
-        ),
+        (t("PLAYBACK"), playback),
         (t("HOME"), vec![Row::FirstRow, Row::Interface, Row::Clock]),
         (t("DISPLAY"), vec![Row::Resolution]),
         (
@@ -321,7 +328,7 @@ fn options(row: Row, state: &State) -> Vec<(String, String)> {
         Row::FirstRow => pairs(&[("suggestions", t("Suggestions")), ("continue", t("Continue watching"))]),
         Row::Interface => pairs(&[("full", t("Full")), ("lite", t("Lite"))]),
         Row::ControlsSize => pairs(&[("normal", t("Normal")), ("small", t("Small"))]),
-        Row::DebugLog => pairs(&[("no", t("No")), ("yes", t("Yes"))]),
+        Row::DebugLog | Row::ButtonNames => pairs(&[("no", t("No")), ("yes", t("Yes"))]),
         Row::OpenLastProfile => pairs(&[("no", t("No")), ("yes", t("Yes"))]),
         Row::Clock => pairs(&[("24", t("24-hour")), ("12", t("12-hour (AM / PM)"))]),
         Row::Resolution => pairs(&[("1080p", t("1080p (recommended)")), ("1440p", "1440p"), ("2160p", "4K (2160p)")]),
@@ -362,6 +369,7 @@ fn value(row: Row, state: &State) -> Option<String> {
         Row::SubtitleTiming => s.subtitle_delay_ms.to_string(),
         Row::SubtitleColour => s.subtitle_colour.clone(),
         Row::ControlsSize => if s.small_controls { "small" } else { "normal" }.into(),
+        Row::ButtonNames => if s.button_names { "yes" } else { "no" }.into(),
         Row::DebugLog => if s.debug_log { "yes" } else { "no" }.into(),
         Row::OpenLastProfile => if s.open_last_profile { "yes" } else { "no" }.into(),
         Row::FirstRow => if s.continue_first { "continue" } else { "suggestions" }.into(),
@@ -407,8 +415,8 @@ impl SettingsPage {
         SettingsPage { standalone, focus: 0, scroll: 0.0, open: None }
     }
 
-    fn rows() -> Vec<Row> {
-        sections().into_iter().flat_map(|(_, rows)| rows).collect()
+    fn rows(settings: &Settings) -> Vec<Row> {
+        sections(settings).into_iter().flat_map(|(_, rows)| rows).collect()
     }
 
     fn apply(&mut self, row: Row, chosen: &str, env: &mut Env) -> Nav {
@@ -422,6 +430,7 @@ impl SettingsPage {
             Row::SubtitleTiming => s.subtitle_delay_ms = chosen.parse().unwrap_or(0),
             Row::SubtitleColour => s.subtitle_colour = chosen.into(),
             Row::ControlsSize => s.small_controls = chosen == "small",
+            Row::ButtonNames => s.button_names = chosen == "yes",
             Row::DebugLog => s.debug_log = chosen == "yes",
             Row::OpenLastProfile => s.open_last_profile = chosen == "yes",
             Row::FirstRow => s.continue_first = chosen == "continue",
@@ -506,7 +515,7 @@ impl Page for SettingsPage {
             }
             return Nav::Stay;
         }
-        let rows = Self::rows();
+        let rows = Self::rows(&env.state.settings);
         match key {
             Key::Up => {
                 if self.focus == 0 {
@@ -576,7 +585,7 @@ impl Page for SettingsPage {
             let mut index = 0;
             let mut focus_y = 0.0;
             // where the focused row sits, to scroll to it
-            for (_, rows) in sections() {
+            for (_, rows) in sections(&state.settings) {
                 y += SECTION_TITLE;
                 for _ in rows {
                     if index == self.focus {
@@ -591,7 +600,7 @@ impl Page for SettingsPage {
             self.scroll = approach(self.scroll, pointer::follow(self.scroll, target), ui.dt, 14.0);
             let mut y = list_top - self.scroll;
             let mut index = 0;
-            for (title, rows) in sections() {
+            for (title, rows) in sections(&state.settings) {
                 section_title(ui, title, y);
                 y += SECTION_TITLE;
                 for row in rows {
@@ -661,22 +670,41 @@ mod tests {
     }
 
     #[test]
-    fn old_settings_get_drawn_subtitles_and_lose_4k_once() {
-        let dir = std::env::temp_dir().join(format!("crunchy-settings-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        std::fs::write(dir.join("settings.json"), r#"{"video_quality":"2160p","subtitles":"hardsub"}"#).unwrap();
-        let mut settings = Settings::load(&dir);
-        assert_eq!(settings.subtitles, "softsub", "the dead setting starts on the new default");
-        assert_eq!(settings.video_quality, "1080p");
+    fn old_settings_keep_their_subtitles_and_lose_4k() {
+        let dir = crate::app::testing::dir();
+        let saved = |text: &str| {
+            std::fs::write(dir.join("settings.json"), text).unwrap();
+            Settings::load(&dir)
+        };
+        let settings = saved(r#"{"video_quality":"2160p","subtitles":"hardsub"}"#);
+        assert_eq!((settings.subtitles.as_str(), settings.video_quality.as_str()), ("hardsub", "1080p"));
         assert_eq!(settings.version, super::VERSION);
-        // chosen afterwards, it stays
-        settings.subtitles = "hardsub".into();
-        settings.save();
-        assert_eq!(Settings::load(&dir).subtitles, "hardsub");
+        assert_eq!(saved(r#"{"subtitles":"softsub"}"#).subtitles, "softsub", "chosen before: now it's done");
+        assert_eq!(saved("{}").subtitles, "hardsub", "burned in unless chosen otherwise");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    use super::Settings;
+    #[test]
+    fn what_only_drawn_subtitles_have_shows_only_with_them() {
+        let mut settings = Settings::default();
+        let has = |settings: &Settings, row: Row| SettingsPage::rows(settings).iter().any(|r| *r == row);
+        for row in [Row::SubtitleSize, Row::SubtitleTiming, Row::SubtitleColour] {
+            assert!(!has(&settings, row));
+        }
+        settings.subtitles = "softsub".into();
+        for row in [Row::SubtitleSize, Row::SubtitleTiming, Row::SubtitleColour] {
+            assert!(has(&settings, row));
+        }
+    }
+
+    #[test]
+    fn button_names_are_off_until_asked_for() {
+        assert!(!Settings::default().button_names);
+        let saved: Settings = serde_json::from_str(r#"{"button_names":true}"#).unwrap();
+        assert!(saved.button_names);
+    }
+
+    use super::{Row, Settings, SettingsPage};
 
     #[test]
     fn settings_saved_before_the_language_was_one_still_load() {

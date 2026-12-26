@@ -31,6 +31,12 @@ impl Track {
         let until = self.cues.partition_point(|cue| cue.start <= at);
         self.cues[..until].iter().filter(move |cue| at < cue.end)
     }
+
+    /// When what's on screen at `at` changes next: a line comes up or goes.
+    pub fn next_change(&self, at: Duration) -> Option<Duration> {
+        let until = self.cues.partition_point(|cue| cue.start <= at);
+        self.at(at).map(|cue| cue.end).chain(self.cues.get(until).map(|cue| cue.start)).min()
+    }
 }
 
 /// Reads a subtitle file in `format` ("ass", "vtt"; anything else is tried as both).
@@ -292,6 +298,18 @@ Dialogue: 0,1:02:03.04,1:02:04.00,Default,,0,0,0,,Late\r
         assert_eq!(at(3500), vec!["Hello, world!\nSecond line", "The top style"], "overlapping cues both show");
         assert!(at(4000).iter().all(|text| text != "Hello, world!\nSecond line"), "the end is exclusive");
         assert!(at(5500).is_empty());
+    }
+
+    #[test]
+    fn when_the_screen_changes_next() {
+        let track = parse(ASS.as_bytes(), "ass").unwrap();
+        let next = |ms: u64| track.next_change(Duration::from_millis(ms)).map(|at| at.as_millis());
+        assert_eq!(next(0), Some(1500), "the first line comes up");
+        assert_eq!(next(1500), Some(3000), "another joins it");
+        assert_eq!(next(3500), Some(4000), "the first goes");
+        assert_eq!(next(4000), Some(5000), "then the other");
+        assert_eq!(next(5000), Some(6000));
+        assert_eq!(next(4_000_000), None, "after the last there's nothing to wake for");
     }
 
     #[test]

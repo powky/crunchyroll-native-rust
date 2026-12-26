@@ -204,7 +204,7 @@ pub fn run(mut app: impl App + 'static) -> Result<()> {
         let wait = match unchanged {
             0 => Duration::ZERO,
             1..=30 => FRAME,
-            _ => AT_REST,
+            _ => app.next_change().map_or(AT_REST, |change| change.clamp(Duration::from_millis(1), AT_REST)),
         };
         pump(&connection, &mut queue, &mut state, wait)?;
         match (&video, super::video_window_wanted(), &foreign) {

@@ -119,6 +119,10 @@ pub trait Page {
         None
     }
     fn event(&mut self, _event: &Event, _env: &mut Env) {}
+    /// See [`platform::App::next_change`].
+    fn next_change(&self) -> Option<std::time::Duration> {
+        None
+    }
     /// The page became the one shown (to load what it needs the first time).
     fn shown(&mut self, _env: &mut Env) {}
     /// The settings changed.
@@ -205,17 +209,17 @@ impl CrunchyApp {
         let dir = dir.to_path_buf();
         let settings = Settings::load(&dir);
         crunchy_player::set_debug(settings.debug_log || std::env::var("CRUNCHY_DEBUG").is_ok_and(|v| v != "0"));
-        // overrides for the TV's Widevine library and the secure video path, if drm.json is there
+        // how to talk to a TV this app wasn't tested on, if drm.json is there
         #[cfg(target_os = "linux")]
-        crunchy_player::cdm::configure(crunchy_player::cdm::Config::from_file(&dir.join("drm.json")).unwrap_or_default());
+        crunchy_player::cdm::configure(crunchy_player::cdm::Config::from_file(&dir.join("drm.json")));
         // before the first frame, which is drawn in it
         i18n::apply(&settings.ui_language);
         let (width, height) = settings.surface_size();
         platform::set_surface_size(width, height);
         // CRUNCHY_DEMO=player (simulator): the player on a made-up episode, nothing signed in; player-last: the
-        // series' last episode
+        // series' last episode; settings: the settings page
         let demo_kind = std::env::var("CRUNCHY_DEMO").unwrap_or_default();
-        let demo = cfg!(not(target_os = "linux")) && demo_kind.starts_with("player");
+        let demo = cfg!(not(target_os = "linux")) && (demo_kind.starts_with("player") || demo_kind == "settings");
         if !demo {
             worker.send(Command::Start);
         }
@@ -240,7 +244,11 @@ impl CrunchyApp {
         let app = {
             let mut app = app;
             if demo {
-                app.apply(Nav::Push(Box::new(player::PlayerPage::demo(demo_kind == "player-last"))));
+                let page: Box<dyn Page> = match demo_kind.as_str() {
+                    "settings" => Box::new(settings::SettingsPage::new(true)),
+                    kind => Box::new(player::PlayerPage::demo(kind == "player-last")),
+                };
+                app.apply(Nav::Push(page));
             }
             app
         };
@@ -408,7 +416,7 @@ impl CrunchyApp {
             match &mut self.screen {
                 Screen::Starting { failed, retry_at, .. } => {
                     // OK after a failure: again now rather than when it's due
-                    if key == Key::Ok && failed.is_some() {
+                    if key == Key::Ok && failed.take().is_some() {
                         *retry_at = None;
                         self.worker.send(Command::Start);
                     }
@@ -758,6 +766,10 @@ fn new_page(tab: Tab) -> Box<dyn Page> {
 }
 
 impl platform::App for CrunchyApp {
+    fn next_change(&self) -> Option<std::time::Duration> {
+        self.stack.last().and_then(|page| page.next_change())
+    }
+
     fn frame(&mut self, gfx: &mut Renderer, input: &[Input]) -> bool {
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32().min(0.1);
@@ -933,7 +945,11 @@ mod tests {
         assert!(matches!(sent(&mut commands)[..], [Command::Start]));
         app.handle_input(Input::Key(Key::Ok), now + std::time::Duration::from_millis(40));
         assert!(sent(&mut commands).is_empty(), "the key half of the same press");
-        app.handle_input(Input::Key(Key::Ok), now + std::time::Duration::from_millis(600));
+        app.handle_input(Input::Key(Key::Ok), now + std::time::Duration::from_millis(400));
+        assert!(sent(&mut commands).is_empty(), "already going again: pressing on doesn't start it twice");
+        events.send(Event::StartFailed(Text::Plain("dns".into()))).unwrap();
+        app.tick(now);
+        app.handle_input(Input::Key(Key::Ok), now + std::time::Duration::from_millis(800));
         assert!(matches!(sent(&mut commands)[..], [Command::Start]), "a press of its own later");
     }
 

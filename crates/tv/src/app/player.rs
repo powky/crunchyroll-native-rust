@@ -2,7 +2,8 @@
 //! screen; a key brings up, over a fade at the bottom, the title and the times, a white progress bar and a row of
 //! round buttons: information, mark as watched and the thumbs on the left; the previous episode, play/pause and the
 //! next one in the middle; subtitles, their size, timing and colour, audio and quality on the right, each with its
-//! menu above it. The controls always come up on play/pause. With the controls hidden,
+//! menu above it. The focused button's name shows under it when Settings say so. The controls always come up on
+//! play/pause. With the controls hidden,
 //! OK is play/pause and left and right jump (5 seconds a press; held, further the longer it's held, up to 30); on the
 //! bar they move the knob (up to 90 s a jump with the thumbnails in view); either way the video goes there once the
 //! arrows rest, or at once with OK on the bar.
@@ -88,6 +89,8 @@ const RETRY_AFTER: Duration = Duration::from_millis(1500);
 const RESUMES: u32 = 3;
 const RESUME_AFTER: Duration = Duration::from_secs(2);
 const RESUMES_FORGOTTEN: Duration = Duration::from_secs(60);
+/// With the setting on, a button's name shows under it once the focus rests this long.
+const NAME_AFTER: Duration = Duration::from_millis(1200);
 
 /// The qualities the menu offers, as the setting stores them.
 const QUALITIES: [&str; 6] = ["adaptive", "1080p", "720p", "480p", "360p", "240p"];
@@ -239,6 +242,8 @@ pub struct PlayerPage {
     subtitle_scale: f32,
     subtitle_delay_ms: i32,
     subtitle_colour: Color,
+    /// when the lines on screen change next, to be drawn right then
+    next_line: Option<Instant>,
     /// it was playing (not paused) when last seen, and the times it was picked up again after stopping
     was_playing: bool,
     resumes: u32,
@@ -260,6 +265,9 @@ pub struct PlayerPage {
     /// the last key the remote pressed (none yet: `activity` also counts the video arriving)
     last_key: Option<Instant>,
     focus: Focus,
+    /// since when, for the button's name (the setting: `names`)
+    focus_at: Instant,
+    names: bool,
     /// the button the focus goes back to from the bar
     last_button: Control,
     menu: Option<Menu>,
@@ -332,6 +340,7 @@ impl PlayerPage {
             subtitle_scale: 1.0,
             subtitle_delay_ms: 0,
             subtitle_colour: Color(1.0, 1.0, 1.0, 1.0),
+            next_line: None,
             was_playing: false,
             resumes: 0,
             state_logged: None,
@@ -345,6 +354,8 @@ impl PlayerPage {
             activity: now,
             last_key: None,
             focus: Focus::Button(Control::PlayPause),
+            focus_at: now,
+            names: false,
             last_button: Control::PlayPause,
             menu: None,
             info: false,
@@ -443,14 +454,22 @@ impl PlayerPage {
     fn play_demo(&mut self) {
         let audio = self.wanted.audio.clone().unwrap_or_else(|| "ja-JP".into());
         let subtitles = vec!["en-US".to_string(), "es-419".into(), "pt-BR".into()];
+        self.wanted.subtitles.get_or_insert_with(|| "es-419".into());
+        let soft: Vec<SoftSub> =
+            subtitles.iter().map(|locale| SoftSub { locale: locale.clone(), url: locale.clone(), format: "ass".into() }).collect();
+        let (subtitle, drawn) = match plan(self.wanted.subtitles.as_deref(), &audio, self.wanted.drawn, &soft, &subtitles) {
+            SubtitlePlan::None => (None, None),
+            SubtitlePlan::Drawn(file) => (None, Some(file)),
+            SubtitlePlan::Burned(locale) => (Some(locale), None),
+        };
         let tracks = Tracks {
             id: "DEMO".into(),
-            subtitle: self.wanted.subtitles.clone().filter(|wanted| *wanted != audio && subtitles.contains(wanted)),
+            subtitle,
             audio,
             audios: vec![("ja-JP".into(), "DEMO".into()), ("es-419".into(), "DEMO".into()), ("en-US".into(), "DEMO".into())],
             subtitles,
-            soft: Vec::new(),
-            drawn: None,
+            soft,
+            drawn: drawn.clone(),
         };
         let duration = Duration::from_secs(self.card.episode.as_ref().map_or(1440, |e| e.duration_secs) as u64);
         self.playback = Some(Arc::new(Playback::simulated(duration, self.wanted.from, tracks)));
@@ -459,6 +478,28 @@ impl PlayerPage {
             SkipEvent { kind: "credits".into(), start: 32.0, end: 60.0 },
         ];
         self.rating = Some("up".into());
+        self.drawn_sub = None;
+        self.show_demo_subtitles(drawn);
+    }
+
+    /// The made-up episode's lines: dialogue all along and a sign.
+    #[cfg(not(target_os = "linux"))]
+    fn show_demo_subtitles(&mut self, file: Option<SoftSub>) {
+        use crunchy_core::subtitles::{Cue, Track};
+        self.subs = file.as_ref().map(|file| {
+            let cue = |start, end, text: &str, top| Cue {
+                start: Duration::from_secs(start),
+                end: Duration::from_secs(end),
+                text: text.into(),
+                top,
+            };
+            let cues = vec![
+                cue(0, 3600, "¿Y si la copia también sabe\ntodo lo que sabemos nosotros?", false),
+                cue(2, 3600, "MAZMORRA DEL REY", true),
+            ];
+            (file.url.clone(), Arc::new(Track { cues }))
+        });
+        self.drawn_sub = file;
     }
 
     /// Plays the same card again from where it is, after a menu changed what's wanted (`id`: another version).
@@ -598,6 +639,8 @@ impl PlayerPage {
     fn show_controls(&mut self) {
         if !self.controls {
             self.controls = true;
+            // the focused button's name waits again, as if the focus had just arrived
+            self.focus_at = Instant::now();
             // they always come up on play/pause
             self.set_focus(Focus::Button(Control::PlayPause));
         }
@@ -611,7 +654,10 @@ impl PlayerPage {
         if let Focus::Button(control) = focus {
             self.last_button = control;
         }
-        self.focus = focus;
+        if focus != self.focus {
+            self.focus = focus;
+            self.focus_at = Instant::now();
+        }
     }
 
     /// The buttons: left, middle and right groups.
@@ -628,7 +674,7 @@ impl PlayerPage {
         if tracks.is_some_and(|tracks| !tracks.languages().is_empty()) {
             right.push(Control::Subtitles);
             // burned-in subtitles are part of the picture: nothing to set
-            if self.wanted.drawn {
+            if self.wanted.drawn || self.drawn_sub.is_some() {
                 right.push(Control::SubtitleStyle);
             }
         }
@@ -651,6 +697,11 @@ impl PlayerPage {
     /// A height in the controls' layout, nearer the bottom edge when they're smaller.
     fn y(&self, value: f32) -> f32 {
         SCREEN_H - (SCREEN_H - value) * self.scale
+    }
+
+    /// The top of the buttons: a little higher with their names on, which go under them.
+    fn row_y(&self) -> f32 {
+        self.y(if self.names { ROW_Y - 14.0 } else { ROW_Y })
     }
 
     /// Each button's centre along the row.
@@ -713,6 +764,10 @@ impl PlayerPage {
     fn draw_subtitles_from(&mut self, worker: &Worker, file: Option<SoftSub>) {
         if self.drawn_sub == file {
             return;
+        }
+        #[cfg(not(target_os = "linux"))]
+        if self.demo {
+            return self.show_demo_subtitles(file);
         }
         if self.subs.as_ref().is_some_and(|(url, _)| file.as_ref().is_none_or(|file| file.url != *url)) {
             self.subs = None;
@@ -1167,7 +1222,7 @@ impl PlayerPage {
         for (control, cx) in self.layout() {
             let focused = self.controls && self.focus == Focus::Button(control);
             if self.controls && let Some(index) = order.iter().position(|c| *c == control) {
-                let (button, y) = (self.size(BUTTON), self.y(ROW_Y));
+                let (button, y) = (self.size(BUTTON), self.row_y());
                 ui.hit(Rect::new(cx - button / 2.0 - 4.0, y - 4.0, button + 8.0, button + 8.0), Spot::new(BUTTON_AREA, 0, index));
             }
             let (icon, selected) = match control {
@@ -1186,8 +1241,17 @@ impl PlayerPage {
                 Control::Audio => (Icon::Speaker, false),
                 Control::Quality => (Icon::Gear, false),
             };
-            let (row_y, button) = (self.y(ROW_Y), self.size(BUTTON));
+            let (row_y, button) = (self.row_y(), self.size(BUTTON));
             draw_button(ui, cx, row_y + button / 2.0, button, icon, focused, selected, k);
+            if self.names && focused && self.focus_at.elapsed() >= NAME_AFTER && self.menu.is_none() {
+                let name = control.name(paused);
+                let size = self.size(20.0);
+                let w = ui.gfx.measure(Font::SemiBold, size, name);
+                let x = (cx - w / 2.0).clamp(SIDE - 20.0, SCREEN_W - SIDE + 20.0 - w);
+                let y = row_y + button + self.size(7.0);
+                ui.gfx.text(Font::SemiBold, size, x + 1.0, y + 1.0, name, Color(0.0, 0.0, 0.0, 0.6 * k), None);
+                ui.gfx.text(Font::SemiBold, size, x, y, name, TEXT.alpha(0.92 * k), None);
+            }
         }
     }
 
@@ -1269,7 +1333,7 @@ impl PlayerPage {
         let w = (widest + 110.0).clamp(360.0, 640.0);
         let h = 12.0 + 48.0 + visible as f32 * row_h + 12.0;
         let x = (cx - w / 2.0).clamp(PAD, SCREEN_W - PAD - w);
-        let panel = Rect::new(x, self.y(ROW_Y) - 20.0 - h, w, h);
+        let panel = Rect::new(x, self.row_y() - 20.0 - h, w, h);
         ui.hit_as(panel, Spot::new(MENU_AREA, 0, usize::MAX), Act::Nothing);
         ui.gfx.rect(Rect::new(panel.x, panel.y + 8.0, panel.w, panel.h), 24.0, Color(0.0, 0.0, 0.0, 0.35));
         ui.gfx.rect(panel.inset(-1.0), 25.0, Color(1.0, 1.0, 1.0, 0.10));
@@ -1375,6 +1439,7 @@ impl Page for PlayerPage {
         }
         self.previews = env.state.settings.previews;
         self.skip_for = env.state.settings.skip_for as f32;
+        self.names = env.state.settings.button_names;
         self.scale = if env.state.settings.small_controls { SMALL_CONTROLS } else { 1.0 };
         let profile = env.state.account.profile();
         self.wanted.audio = env.state.account.audio();
@@ -1390,6 +1455,10 @@ impl Page for PlayerPage {
         }
         let id = self.card.id.clone();
         self.play(env.worker, id);
+    }
+
+    fn next_change(&self) -> Option<Duration> {
+        self.next_line.map(|at| at.saturating_duration_since(Instant::now()))
     }
 
     fn event(&mut self, event: &Event, env: &mut Env) {
@@ -1827,12 +1896,16 @@ impl Page for PlayerPage {
         if self.demo {
             draw_demo_picture(ui);
         }
+        if self.shown > 0.0 {
+            self.draw_controls(ui, shown, status.duration, paused, self.shown, thumb);
+        }
+        // over the controls' shade, so it doesn't dim them
+        self.next_line = None;
         if self.jump.is_none() && subtitles_follow(self.seeking, status.position) {
             let at = subtitle_time(smooth_position(self.clock, status.state == PlayState::Playing, now), self.subtitle_delay_ms);
             self.draw_subtitles(ui, at);
-        }
-        if self.shown > 0.0 {
-            self.draw_controls(ui, shown, status.duration, paused, self.shown, thumb);
+            let change = self.subs.as_ref().filter(|_| status.state == PlayState::Playing).and_then(|(_, track)| track.next_change(at));
+            self.next_line = change.map(|change| now + (change - at));
         }
         // waiting for data (after a seek, or a slow network): the spinner, once it isn't just a blink
         if status.state == PlayState::Loading {
