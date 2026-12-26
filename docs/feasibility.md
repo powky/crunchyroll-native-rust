@@ -79,8 +79,8 @@ What others do with it: Kodi's inputstream.adaptive tries `/usr/lib/libwidevine-
 25 DRM bridge (lennylxx/webos-drm-bridge) initializes with `(false, false, true)`, decrypts video with
 `kStreamTypeVideo` into an `ibpi` record and audio with `kStreamTypeAudio` into clear samples, makes every CDM call on
 one thread, and registers the wrapper's luna client anonymously because `com.webos.widevine-wrapper.*` was refused to
-it. The player now does the same for the wrapper (and keeps webOS 6's settings for the old library); `drm.json`
-overrides them.
+it. The player now does the same for the wrapper (and keeps webOS 6's settings for the old library); `drm.json` can
+change what the pipeline is told (README, "Newer TVs").
 
 ## Everything else is low risk
 

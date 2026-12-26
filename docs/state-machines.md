@@ -212,7 +212,7 @@ Implicit state from `requested`/`request`, `playback`, `started`, `failed`, `sto
 | any | menu change (audio/subtitles/quality) | | Opening (same position) | new `request` |
 
 Subtitles (`wanted.subtitles`, `wanted.drawn` from Settings, `drawn_sub`, `subs`, `held_stream`): what a language
-becomes is `player::plan` — off or the audio's own language: none; drawn by the app when Settings say so and the font
+becomes is `player::plan` — off or the audio's own language: none; drawn by the app when Settings say so (burned in is the default) and the font
 has it (Latin, Greek, Cyrillic); else burned in when the stream has it that way; else drawn anyway.
 
 | From | Choice / event | To | Effect |
@@ -267,9 +267,11 @@ Request keys only grow (`next_key`), so this holds whatever order the commands' 
 
 Automatic quality (`Abr`): every quality up to the cap whose key came with the license and whose segments line up
 (`aligned`) is a rendition to choose from, lowest bitrate first. Each segment comes from `Abr::current()`; its
-video's download time updates the throughput estimate (a slower sample is believed at once, a faster one moves it by a
-fifth), and the choice follows: down at once to the best rendition within 70 % of the estimate, up one step once that
-has allowed it for two segments in a row. It starts from the estimate the last video ended with, else at about 720p.
+video's download time updates the throughput estimate, and how much is ready to play decides how it's taken. It starts
+at the best rendition, or at what the last video's estimate allows. The quality holds as long as segments come 1.15
+times faster than they play. When one doesn't: with under 12 s ready it drops at once to what fits 1.45 times over; with
+more, only after two in a row. A better one is taken, straight away the best that fits, once two segments in a row
+allow it.
 A segment carries its own rendition's parameter sets on its keyframe, so the decoder follows a switch; the load
 payload names the largest picture. A fixed quality is one rendition, and never switches.
 
@@ -279,7 +281,8 @@ that wait never holds one of the worker's two Tokio threads.
 
 ## 10. CDM (`player/src/cdm.rs`)
 
-`module` (once per process): candidates tried in order → loaded (`Legacy` | `Wrapper`) or error.
+`module` (once per process): the TV's own two libraries, by their full path (`drm.json` can name one of the two, nothing
+else), tried in order → loaded (`Legacy` | `Wrapper`) or error.
 Instance: created (`CreateCdmInstance`) → initialized (`OnInitialized(true)`, 30 s) → server certificate → session
 (`license_request`: promise + message) → keys (`update`) → decrypting → closed + destroyed (on drop). Every call runs on
 the instance's own thread; callbacks may come from any thread and only queue events or calls.
@@ -400,7 +403,7 @@ code runs; `chrono` and `ttf-parser` are unmaintained, not vulnerable.
 ### Settings that weren't connected (December 2026)
 
 - **Subtitles: "Drawn by the app"** was read by nothing: every choice played burned-in subtitles. It now draws them
-  (above), and is the default; settings version 1 moves everyone to it once.
+  (above); burned in is still the default. Their size, timing and colour only show in Settings while it's chosen.
 - **Video quality: "4K (2160p)"** played at 1080p (the cap in `max_height`; Crunchyroll has nothing taller): gone,
   saved ones moved to 1080p. **"Automatic"** never adapted (one rendition for the whole video); it now does (§9).
 - **Subtitle size** and **Subtitle timing** (−1 s to +1 s) added for drawn subtitles.

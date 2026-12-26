@@ -1,5 +1,54 @@
 # Changelog
 
+## 1.1.0 — 2026-12-26
+
+Most of this release comes from [zoeysmith37's fork](https://github.com/zoeysmith37/crunchyroll-native-rust)
+(1.0.5 to 1.4.0), reviewed, adjusted and tuned here. Thank you!
+
+### Added
+
+- **The Magic Remote's pointer works.** Point at anything to focus it, click to choose it, and turn the wheel to
+  scroll. In the player, moving the pointer brings the controls up and a click on the bar goes there. The arrows hide
+  the pointer and everything is as before.
+- **Subtitles drawn by the app**, if you want them: Settings → Playback → Subtitles → "Drawn by the app". The language
+  changes at once, with no black screen, and their size, timing and colour can be set there or in the player, with a
+  live preview. They're plain text: signs show at the top instead of in their place. Burned-in subtitles, with
+  Crunchyroll's own styling, are still the default, and still used for languages the font hasn't got.
+- **Automatic quality that follows the network.** It starts at 1080p and only drops when the network can't keep up:
+  with plenty of video ready, one slow moment is waited out. It goes back up once the network has recovered. A fixed
+  quality stays fixed.
+- **A video that stops while playing picks up where it was by itself** ("Reconnecting…"), up to three times.
+- **Settings → Account → Open my last profile**, to skip the profile picker at launch. Off unless turned on.
+- **Settings → Playback → Button names**, for the names under the player's buttons. Off unless turned on.
+- **Newer TVs (webOS 23 and later), experimental.** They have LG's Widevine library under another name; the player uses
+  whichever of the two the TV has. For a TV it doesn't play on yet, `drm.json` can change how the TV is told about the
+  protected video, without rebuilding (see the README). It can only choose between the TV's own two libraries, and
+  can't lower the protection.
+
+### Changed
+
+- The player's buttons no longer show their names, unless Settings say so.
+- Holding an arrow on the seek bar speeds up much faster: a whole episode takes about 3.5 s.
+- Changing burned-in subtitles or the quality is faster: it plays from the stream already open, without taking a
+  second one from the account.
+- Faster to Home, and less work for the TV's processor while a video plays.
+- "4K (2160p)" is gone from Video quality: Crunchyroll's streams stop at 1080p, so it never did anything.
+
+### Fixed
+
+- **The saved sign-in follows the one in use**, so a long evening doesn't end in the activation screen next time, and
+  a network or clock problem at launch no longer signs you out.
+- **Crunchyroll's own Home rows and new profiles are in the interface's language.** They were always in Spanish.
+- **A failed request no longer leaves the app stuck**: the profile editor, the sign-in code, the start screen, rows
+  and season lists all recover.
+- Rows of another profile no longer end up in Home, and Back while a profile loads goes back to the profiles instead
+  of closing the app.
+- Leaving the player cancels what it was still opening, so no stream is held for nobody.
+- The seek bar's knob no longer jumps back for a moment after a seek.
+- "Mark season as watched" marks the season you came from, not the last one crossed on the way.
+- When a height comes at two bitrates, the better one plays.
+- `serde_json`, `url` and `cookie` updated past their security advisories.
+
 ## 1.0.4 — 2026-11-16
 
 ### Fixed

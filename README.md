@@ -68,18 +68,23 @@ home screen and 136 MB for the web app plus 59 MB for its service
   Skip intro / recap / credits (on its own as the intro starts, for as long as Settings say, then with the controls),
   next episode, audio / subtitles / quality menus, thumbs up or down, progress synced every 15 s, a spinner on
   rebuffering, and OK to resume where it was if the TV takes the decoder back (it does when a paused video sits under
-  the screensaver).
+  the screensaver). If the network drops, it reconnects by itself.
+- **Magic Remote:** point, click and scroll anywhere, or use the arrows as always.
+- **Subtitles your way:** burned in, with Crunchyroll's own styling (the default), or drawn by the app, which changes
+  language at once and lets you set their size, timing and colour.
 - **Quick to start:** the episode behind the focused play button (or card) is looked up ahead, so pressing OK goes
   straight to asking for the stream; the episode's still fills the screen while it loads and fades into the video.
-- **Always the best stream:** the highest-bitrate 1080p rendition (Crunchyroll's maximum on TVs), shown on the TV's
-  4K video plane, which upscales it in hardware.
+- **The best stream your network carries:** it starts at the highest-bitrate 1080p rendition (Crunchyroll's maximum on
+  TVs) and only drops while the network can't keep up; or fix a quality in Settings. The TV's 4K video plane upscales
+  it in hardware.
 - **Light on the TV:** a frame is only drawn when something on it changed; at rest the GPU does nothing.
 - The interface speaks **the TV's language** — English, Spanish, Portuguese, French, German or Italian — or the one
   picked in Settings; titles, descriptions, audio and subtitles follow your profile's languages.
 
 ## Requirements
 
-- An **LG webOS TV**. Built and tested on webOS 6.5 (OLED C1, 2021). webOS 5 and 7+ may work but are untested.
+- An **LG webOS TV**. Built and tested on webOS 6.5 (OLED C1, 2021). webOS 5 and 7+ may work but are untested
+  here. webOS 23 and later is experimental: see [Newer TVs](#newer-tvs-webos-23-and-later).
 - **Developer Mode** or a **rooted TV with Homebrew Channel**, to install an IPK.
 - A **Crunchyroll account**; most of the catalog needs a premium plan. Each playback uses one of your plan's
   simultaneous streams and gives it back when the player closes.
@@ -92,7 +97,7 @@ home screen and 136 MB for the web app plus 59 MB for its service
 
 ## Install
 
-1. Download `com.crunchyroll.webos.native_1.0.4_arm.ipk` from the
+1. Download `com.crunchyroll.webos.native_1.1.0_arm.ipk` from the
    [latest release](https://github.com/powky/crunchyroll-native-rust/releases/latest).
 2. Install it with one of:
    - [webOS Dev Manager](https://github.com/webosbrew/dev-manager-desktop) (Developer Mode or rooted): add the TV, then
@@ -100,11 +105,11 @@ home screen and 136 MB for the web app plus 59 MB for its service
    - The [webOS CLI](https://webostv.developer.lge.com/develop/tools/cli-installation) with Developer Mode:
      ```sh
      ares-setup-device                       # once: add the TV
-     ares-install --device <tv> com.crunchyroll.webos.native_1.0.4_arm.ipk
+     ares-install --device <tv> com.crunchyroll.webos.native_1.1.0_arm.ipk
      ```
    - A rooted TV over ssh:
      ```sh
-     scp com.crunchyroll.webos.native_1.0.4_arm.ipk root@<tv>:/tmp/crunchy.ipk
+     scp com.crunchyroll.webos.native_1.1.0_arm.ipk root@<tv>:/tmp/crunchy.ipk
      ssh root@<tv> "luna-send -n 1 luna://com.webos.appInstallService/dev/install '{\"id\":\"com.ares.defaultName\",\"ipkUrl\":\"/tmp/crunchy.ipk\",\"subscribe\":true}'"
      ```
 3. Open **Crunchy** from the launcher, go to **crunchyroll.com/activate** on a phone or computer and enter the code
@@ -113,8 +118,31 @@ home screen and 136 MB for the web app plus 59 MB for its service
 Developer Mode has to be renewed from time to time in LG's Developer Mode app; on a rooted TV, Homebrew Channel keeps
 it alive.
 
-**Remote:** arrows to move, OK to choose, Back to go back. In the player: Up for the seek bar, Left/Right to scrub
+**Remote:** arrows to move, OK to choose, Back to go back; or point and click with the Magic Remote. In the player: Up for the seek bar, Left/Right to scrub
 (OK jumps there), OK to pause; the remote's play, pause, fast-forward and rewind keys work too.
+
+## Newer TVs (webOS 23 and later)
+
+The player uses the TV's own Widevine library, the one LG's web engine uses. Up to webOS 22 that's
+`/usr/lib/libwvcdm_shared.so`; from webOS 23 it's `/usr/lib/libwidevine-wrapper.so`, the same interface in front of LG's
+Widevine service. The app takes whichever is there, and `crunchy.log` says which.
+
+If video doesn't play on a newer TV, `drm.json` changes how the TV is told about the protected video without rebuilding
+the app. Put it next to `crunchy.log` (in `/media/developer/apps/usr/palm/data/com.crunchyroll.webos.native/`) and
+restart the app. Every key is optional; these are the values used on those TVs without it:
+
+```json
+{ "library": "libwidevine-wrapper.so", "svpVersion": 40, "drmType": "WIDEVINE_MODULAR" }
+```
+
+- `library`: `libwidevine-wrapper.so` or `libwvcdm_shared.so`. Always the one in the TV's firmware; anything else is
+  ignored.
+- `svpVersion`: the version of the TV's secure video path; `0` leaves it out.
+- `drmType`: `""` leaves it out.
+
+It's for compatibility only. It can't load another library or lower the protection, and the license still comes from
+Crunchyroll for your own account. If you find values that work on your TV, please open an
+[issue](https://github.com/powky/crunchyroll-native-rust/issues).
 
 ## Building from source
 
@@ -127,6 +155,8 @@ cargo run -p crunchy-tv     # simulator on macOS: arrows, Enter, Esc (no video)
 ./tools/release.sh          # build/com.crunchyroll.webos.native_<version>_arm.ipk, as released
 ./tools/install.sh          # install it on a rooted TV and launch it (over ssh)
 ./tools/push.sh             # dev loop: replace the installed binary and relaunch
+./tools/docker/run.sh cargo test --workspace   # any of the builds or the tests in Docker, nothing else to install
+./tools/docker/run.sh ./tools/test-fake-cdm.sh # the Widevine host against a stand-in for LG's library
 ```
 
 Icons: [Framework7 Icons](https://github.com/framework7io/framework7-icons) (MIT), drawn after Apple's SF Symbols
@@ -143,7 +173,8 @@ builds with those instead; `tools/release.sh` never does.
 - **`crates/tv`** — the app: a small GPU renderer (one shader, batched quads, text rasterised at the screen's pixel
   size), the Wayland/EGL platform, the screens, and a Tokio worker for the network (HTTP/2, a disk cache, catalog
   pictures fetched as small JPEGs instead of the API's PNGs).
-- **`vendor/crunchyroll-rs`** — crunchyroll-rs 0.19.1 with one patch: it keeps the stream's seek-thumbnail link.
+- **`vendor/crunchyroll-rs`** — crunchyroll-rs 0.19.1 with two patches (see `PATCHED.md` there): it keeps the
+  stream's seek-thumbnail link, and asks for Home in the interface's language.
 
 ## FAQ
 
@@ -168,6 +199,8 @@ attach `crunchy.log` (and `crunchy.log.1`, the run before) from
 
 ## Credits
 
+- [zoeysmith37](https://github.com/zoeysmith37/crunchyroll-native-rust), whose fork most of 1.1.0 comes from: the
+  Magic Remote's pointer, the subtitles drawn by the app, automatic quality, support for newer TVs and many fixes.
 - [crunchy-labs/crunchyroll-rs](https://github.com/crunchy-labs/crunchyroll-rs) — the Crunchyroll API library this app
   is built on (and the platform credentials it publishes).
 - [GLinnik21/plx-native](https://github.com/GLinnik21/plx-native) — the proof that a native player on webOS is possible,
