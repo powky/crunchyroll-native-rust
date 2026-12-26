@@ -97,6 +97,11 @@ impl Media {
         (width, height)
     }
 
+    /// Where segment `index` starts.
+    fn start_of(&self, index: usize) -> Duration {
+        self.timeline().segments.iter().take(index).map(|segment| segment.duration).sum()
+    }
+
     /// The segment holding `time`, and where it starts.
     fn segment_at(&self, time: Duration) -> (usize, Duration) {
         let mut start = Duration::ZERO;
@@ -117,19 +122,24 @@ pub fn aligned(reference: &[Segment], other: &[Segment]) -> bool {
         && reference.iter().zip(other).all(|(a, b)| a.duration.abs_diff(b.duration) <= Duration::from_millis(80))
 }
 
-/// The share of the measured throughput a rendition may use (the rest is headroom for the network's ups and downs).
-const ABR_SAFETY: f64 = 0.7;
-/// Segments in a row that have to allow the next quality up before it's taken (going down is at once).
+/// How much faster than it plays a rendition has to download to be taken: with plenty buffered (also what the one
+/// playing needs to stay), and with little.
+const ABR_KEEPS_UP: f64 = 1.15;
+const ABR_HEADROOM: f64 = 1.45;
+/// Segments in a row that have to allow a better quality before it's taken.
 const ABR_UPS: u32 = 2;
-/// Without a measurement yet: the best rendition up to this (about 720p).
-const ABR_FIRST_BPS: u64 = 2_500_000;
+/// Segments in a row that have to come too slowly before the quality drops while plenty is buffered.
+const ABR_DOWNS: u32 = 2;
+/// This much video ready to play is plenty: a slow segment can be waited out.
+const ABR_BUFFERED: Duration = Duration::from_secs(12);
 /// Downloads this short say little about the network (a cache hit, a tiny segment).
 const ABR_MIN_SAMPLE: Duration = Duration::from_millis(30);
 
 /// The throughput measured last, kept for the next video so it starts at a quality that fits.
 static LAST_ESTIMATE: Mutex<Option<f64>> = Mutex::new(None);
 
-/// Automatic quality: which rendition the next segment comes from, by the throughput the last ones came at.
+/// Automatic quality: which rendition the next segment comes from, by the throughput the last ones came at and how
+/// much is ready to play. It starts at the best and only gives it up when the network can't keep up.
 #[derive(Debug, Clone)]
 pub struct Abr {
     /// the renditions' bandwidths, lowest first
@@ -138,15 +148,15 @@ pub struct Abr {
     /// bits a second
     estimate: Option<f64>,
     ups: u32,
+    downs: u32,
 }
 
 impl Abr {
     pub fn new(bandwidths: Vec<u64>, estimate: Option<f64>) -> Abr {
-        let mut abr = Abr { bandwidths, current: 0, estimate, ups: 0 };
-        abr.current = match estimate {
-            Some(_) => abr.fitting(),
-            None => abr.bandwidths.iter().rposition(|bandwidth| *bandwidth <= ABR_FIRST_BPS).unwrap_or(0),
-        };
+        let mut abr = Abr { current: bandwidths.len().saturating_sub(1), bandwidths, estimate, ups: 0, downs: 0 };
+        if estimate.is_some() {
+            abr.current = abr.fitting(ABR_HEADROOM);
+        }
         abr
     }
 
@@ -155,39 +165,39 @@ impl Abr {
         self.current
     }
 
-    /// The best rendition the estimate allows.
-    fn fitting(&self) -> usize {
-        let budget = self.estimate.unwrap_or(0.0) * ABR_SAFETY;
+    /// The best rendition the estimate allows, `headroom` times over.
+    fn fitting(&self, headroom: f64) -> usize {
+        let budget = self.estimate.unwrap_or(0.0) / headroom;
         self.bandwidths.iter().rposition(|bandwidth| *bandwidth as f64 <= budget).unwrap_or(0)
     }
 
-    /// A segment of `bytes` came in `took`: the estimate follows (down fast, up slowly), and so does the quality
-    /// (down at once to what fits, up one step once it has fitted `ABR_UPS` segments in a row). Whether it changed.
-    pub fn record(&mut self, bytes: usize, took: Duration) -> bool {
+    /// A segment of `bytes` came in `took`, with `buffered` of video ready to play. Whether the quality changed.
+    ///
+    /// The quality holds as long as segments come faster than they play. When one doesn't, with little buffered it
+    /// drops at once to what fits; with plenty, one slow segment is waited out. A better quality is taken once it has
+    /// fitted `ABR_UPS` segments in a row.
+    pub fn record(&mut self, bytes: usize, took: Duration, buffered: Duration) -> bool {
         if took < ABR_MIN_SAMPLE || bytes == 0 || self.bandwidths.len() < 2 {
             return false;
         }
         let sample = bytes as f64 * 8.0 / took.as_secs_f64();
-        let estimate = match self.estimate {
-            None => sample,
-            // slower: believed at once (a top-quality segment at a third of its bitrate drains the buffer fast)
-            Some(estimate) if sample < estimate => sample,
-            Some(estimate) => 0.8 * estimate + 0.2 * sample,
+        let plenty = buffered >= ABR_BUFFERED;
+        let weight = match self.estimate {
+            Some(estimate) if sample < estimate => if plenty { 0.5 } else { 1.0 },
+            Some(_) => 0.2,
+            None => 1.0,
         };
+        let estimate = self.estimate.unwrap_or(sample) * (1.0 - weight) + sample * weight;
         self.estimate = Some(estimate);
-        let target = self.fitting();
         let before = self.current;
-        if target < self.current {
+        let target = self.fitting(if plenty { ABR_KEEPS_UP } else { ABR_HEADROOM });
+        self.ups = if target > before { self.ups + 1 } else { 0 };
+        self.downs = if sample < self.bandwidths[before] as f64 * ABR_KEEPS_UP { self.downs + 1 } else { 0 };
+        let drop = target < before && self.downs >= if plenty { ABR_DOWNS } else { 1 };
+        if drop || self.ups >= ABR_UPS {
             self.current = target;
             self.ups = 0;
-        } else if target > self.current {
-            self.ups += 1;
-            if self.ups >= ABR_UPS {
-                self.current += 1;
-                self.ups = 0;
-            }
-        } else {
-            self.ups = 0;
+            self.downs = 0;
         }
         self.current != before
     }
@@ -254,6 +264,7 @@ impl Player {
             http: reqwest::Client::new(),
             runtime,
             abr: Arc::new(Mutex::new(abr)),
+            status: status.clone(),
         };
         let thread_status = status.clone();
         std::thread::Builder::new().name("player".into()).spawn(move || {
@@ -340,6 +351,8 @@ struct Fetcher {
     runtime: tokio::runtime::Handle,
     /// which video rendition each segment comes from
     abr: Arc<Mutex<Abr>>,
+    /// where the picture is, to know how much is ready ahead of it
+    status: Arc<Mutex<Status>>,
 }
 
 impl Fetcher {
@@ -372,8 +385,9 @@ impl Fetcher {
         let (video, audio) = tokio::join!(timed, self.fetch(audio));
         let ((video, took), audio) = (video?, audio?);
         {
+            let ready = self.media.start_of(index).saturating_sub(self.status.lock().unwrap().position);
             let mut abr = self.abr.lock().unwrap();
-            if abr.record(video.len(), took) {
+            if abr.record(video.len(), took, ready) {
                 let height = self.media.videos[abr.current()].track.height;
                 eprintln!(
                     "player: quality {}p → {height}p ({:.1} Mbit/s)",
@@ -386,11 +400,15 @@ impl Fetcher {
         let fetcher = self.clone();
         tokio::task::spawn_blocking(move || {
             let cdm = fetcher.cdm.lock().unwrap();
-            Ok(Chunk {
-                // the segment's own rendition: its keyframes carry its parameter sets, so the decoder follows a switch
-                video: units(&cdm, &video, &fetcher.media.videos[rendition].track)?,
-                audio: units(&cdm, &audio, &fetcher.media.audio.track)?,
-            })
+            // the whole segment in one go on the CDM's thread, rather than crossing to it and back for every sample
+            cdm.on_its_thread(|| {
+                anyhow::Ok(Chunk {
+                    // the segment's own rendition: its keyframes carry its parameter sets, so the decoder follows a
+                    // switch
+                    video: units(&cdm, &video, &fetcher.media.videos[rendition].track)?,
+                    audio: units(&cdm, &audio, &fetcher.media.audio.track)?,
+                })
+            })?
         })
         .await?
     }
@@ -788,47 +806,81 @@ mod abr_tests {
         vec![400_000, 800_000, 1_500_000, 2_500_000, 4_000_000, 7_000_000]
     }
 
-    /// a segment downloaded at `mbps`
-    fn at(abr: &mut Abr, mbps: f64) -> bool {
-        // 4 s of the rendition playing, as bytes, took this long at `mbps`
+    const LOW: Duration = Duration::from_secs(4);
+    const FULL: Duration = Duration::from_secs(24);
+
+    /// a segment downloaded at `mbps`, with `buffered` ready to play
+    fn at(abr: &mut Abr, mbps: f64, buffered: Duration) -> bool {
         let bytes = 2_000_000usize;
-        abr.record(bytes, Duration::from_secs_f64(bytes as f64 * 8.0 / (mbps * 1e6)))
+        abr.record(bytes, Duration::from_secs_f64(bytes as f64 * 8.0 / (mbps * 1e6)), buffered)
     }
 
     #[test]
-    fn it_starts_around_720p_and_climbs_a_step_at_a_time() {
+    fn it_starts_at_the_best_and_stays_there_on_a_good_network() {
         let mut abr = Abr::new(ladder(), None);
-        assert_eq!(abr.current(), 3, "about 720p before anything's measured");
-        at(&mut abr, 50.0);
-        assert_eq!(abr.current(), 3, "one good segment isn't enough to go up");
-        at(&mut abr, 50.0);
-        assert_eq!(abr.current(), 4, "two in a row: one step");
-        at(&mut abr, 50.0);
-        at(&mut abr, 50.0);
+        assert_eq!(abr.current(), 5, "1080p from the first picture");
+        for _ in 0..10 {
+            assert!(!at(&mut abr, 50.0, LOW));
+        }
         assert_eq!(abr.current(), 5);
-        at(&mut abr, 50.0);
-        assert_eq!(abr.current(), 5, "the top stays the top");
     }
 
     #[test]
-    fn it_drops_at_once_when_the_network_does() {
+    fn with_little_buffered_it_drops_at_once_when_the_network_does() {
         let mut abr = Abr::new(ladder(), Some(50e6));
         assert_eq!(abr.current(), 5, "a fast network measured before: straight to the top");
-        // the connection falls to 2 Mbit/s: down with the very next segment
-        assert!(at(&mut abr, 2.0));
+        assert!(at(&mut abr, 2.0, LOW));
         assert!(abr.current() <= 1, "at {}", abr.current());
-        assert!(abr.bandwidths[abr.current()] as f64 <= abr.estimate().unwrap() * ABR_SAFETY);
+        assert!(abr.bandwidths[abr.current()] as f64 * ABR_HEADROOM <= abr.estimate().unwrap());
+    }
+
+    #[test]
+    fn with_plenty_buffered_one_slow_segment_is_waited_out_but_two_arent() {
+        let mut abr = Abr::new(ladder(), Some(20e6));
+        assert!(!at(&mut abr, 2.0, FULL), "a hiccup, with 24 s ready");
+        assert!(!at(&mut abr, 50.0, FULL));
+        assert_eq!(abr.current(), 5);
+        assert!(!at(&mut abr, 2.0, FULL));
+        assert!(at(&mut abr, 2.0, FULL), "it's no hiccup");
+        assert!(abr.current() < 5);
+    }
+
+    #[test]
+    fn a_network_just_fast_enough_keeps_the_best_quality() {
+        // 8.5 Mbit/s for a 7 Mbit/s picture: little to spare, but what's buffered never drains
+        let mut abr = Abr::new(ladder(), None);
+        for buffered in [Duration::ZERO, LOW, LOW, FULL, FULL, FULL] {
+            assert!(!at(&mut abr, 8.5, buffered));
+        }
+        assert_eq!(abr.current(), 5);
+        // and after a real drop it comes back
+        at(&mut abr, 1.0, LOW);
+        assert!(abr.current() < 5);
+        for _ in 0..20 {
+            at(&mut abr, 8.5, FULL);
+        }
+        assert_eq!(abr.current(), 5);
+    }
+
+    #[test]
+    fn it_comes_back_to_the_best_that_fits_after_two_good_segments() {
+        let mut abr = Abr::new(ladder(), Some(50e6));
+        at(&mut abr, 0.3, LOW);
+        assert_eq!(abr.current(), 0);
+        assert!(!at(&mut abr, 80.0, LOW), "one good segment isn't enough");
+        assert!(at(&mut abr, 80.0, LOW));
+        assert_eq!(abr.current(), 5, "straight there, not a step at a time");
     }
 
     #[test]
     fn a_slow_network_gets_the_lowest_and_a_single_quality_never_changes() {
         let mut abr = Abr::new(ladder(), None);
         for _ in 0..5 {
-            at(&mut abr, 0.3);
+            at(&mut abr, 0.3, LOW);
         }
         assert_eq!(abr.current(), 0);
         let mut fixed = Abr::new(vec![7_000_000], None);
-        assert!(!at(&mut fixed, 0.3));
+        assert!(!at(&mut fixed, 0.3, LOW));
         assert_eq!(fixed.current(), 0);
     }
 
@@ -847,8 +899,8 @@ mod abr_tests {
     #[test]
     fn tiny_or_instant_downloads_are_ignored() {
         let mut abr = Abr::new(ladder(), None);
-        assert!(!abr.record(2_000_000, Duration::from_millis(1)), "a cache hit says nothing");
-        assert!(!abr.record(0, Duration::from_secs(1)));
+        assert!(!abr.record(2_000_000, Duration::from_millis(1), LOW), "a cache hit says nothing");
+        assert!(!abr.record(0, Duration::from_secs(1), LOW));
         assert!(abr.estimate().is_none());
     }
 }

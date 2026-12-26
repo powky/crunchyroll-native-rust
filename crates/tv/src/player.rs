@@ -411,8 +411,10 @@ mod tv {
         if fitting.is_empty() {
             fitting.extend(data.video.iter().min_by_key(|video| video.resolution.height));
         }
-        fitting.sort_by_key(|video| video.bandwidth);
+        // (a height that comes at two bitrates: the better one)
+        fitting.sort_by_key(|video| std::cmp::Reverse((video.resolution.height, video.bandwidth)));
         fitting.dedup_by_key(|video| video.resolution.height);
+        fitting.sort_by_key(|video| video.bandwidth);
         let best = *fitting.last().context("no video")?;
         let chosen: Vec<_> = if adaptive { fitting } else { vec![best] };
         let audio = data.audio.iter().max_by_key(|audio| audio.bandwidth).context("no audio")?;
