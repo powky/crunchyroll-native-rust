@@ -193,6 +193,9 @@ pub struct CrunchyApp {
     drawn: Vec<Hit>,
     /// what the pointer last focused, so standing still on it doesn't focus it again
     hovered: Option<(Layer, Spot)>,
+    /// where the pointer was when a key took over from it: until it's really moved from there, the hand's trembling
+    /// doesn't bring it back
+    rested: Option<(f32, f32)>,
     /// the last OK and whether it came as a click: one press can come as both the pointer's button and the key
     pressed: Option<(Instant, bool)>,
 }
@@ -238,6 +241,7 @@ impl CrunchyApp {
             hits: Hits::default(),
             drawn: Vec::new(),
             hovered: None,
+            rested: None,
             pressed: None,
         };
         #[cfg(not(target_os = "linux"))]
@@ -540,6 +544,9 @@ impl CrunchyApp {
 /// One press of OK can arrive both as the pointer's button and as the key: the second within this is the same press.
 const SAME_PRESS: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// How far the pointer has to go from where a key put it away to be in use again: more than a hand trembles.
+const POINTER_AWAKE: f32 = 90.0;
+
 impl CrunchyApp {
     /// What the remote did. Returns `false` to quit.
     fn handle_input(&mut self, input: Input, now: Instant) -> bool {
@@ -557,14 +564,20 @@ impl CrunchyApp {
                     {
                         return self.click(x, y);
                     }
-                } else if matches!(key, Key::Up | Key::Down | Key::Left | Key::Right) {
-                    // the remote's arrows hide the pointer
+                } else if let Some(at) = self.hits.at {
+                    // any other key (the arrows, Back…) puts the pointer away: the remote drives again
                     self.pointer_gone();
+                    self.rested = Some(at);
+                    platform::hide_cursor();
                 }
                 pointer::set_led(false);
                 self.handle_key(key)
             }
             Input::Move(x, y) => {
+                if self.rested.is_some_and(|(from_x, from_y)| (x - from_x).hypot(y - from_y) < POINTER_AWAKE) {
+                    return true;
+                }
+                self.rested = None;
                 self.hits.at = Some((x, y));
                 if self.alert.is_none()
                     && let Some(page) = self.stack.last_mut()
@@ -583,7 +596,11 @@ impl CrunchyApp {
                 }
                 match self.hits.at {
                     Some((x, y)) => self.click(x, y),
-                    None => true,
+                    // put away by a key: OK is for what has the focus
+                    None => {
+                        pointer::set_led(false);
+                        self.handle_key(Key::Ok)
+                    }
                 }
             }
             Input::Wheel(notches) => {
@@ -930,6 +947,25 @@ mod tests {
         app.handle_input(Input::Key(Key::Left), now);
         app.handle_input(Input::Key(Key::Ok), now);
         assert!(matches!(&app.screen, Screen::Switching(id) if id == "a"));
+    }
+
+    #[test]
+    fn back_puts_the_pointer_away_until_its_really_moved() {
+        let (mut app, mut commands, events) = app();
+        events.send(Event::Profiles(profiles(&["a", "b"]))).unwrap();
+        app.tick(Instant::now());
+        sent(&mut commands);
+        app.drawn = vec![hit(0.0, Layer::Page, Spot::new(1, 0, 0)), hit(200.0, Layer::Page, Spot::new(1, 0, 1))];
+        let now = Instant::now();
+        app.handle_input(Input::Move(250.0, 50.0), now);
+        app.handle_input(Input::Key(Key::Back), now);
+        assert!(app.hits.at.is_none() && !pointer::led(), "the remote drives again");
+        app.alert = None; // (Back on the profiles asks about leaving)
+        // before: the next tremble took the focus back
+        app.handle_input(Input::Move(262.0, 41.0), now);
+        assert!(app.hits.at.is_none() && app.hovered.is_none());
+        app.handle_input(Input::Move(50.0, 50.0), now);
+        assert!(app.hits.at.is_some() && app.hovered.is_some(), "moved on purpose: it's in use");
     }
 
     #[test]

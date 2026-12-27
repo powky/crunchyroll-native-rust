@@ -60,6 +60,18 @@ pub fn app_id() -> String {
     std::env::var("APPID").unwrap_or_else(|_| APP_ID.to_string())
 }
 
+/// The cursor should go: a key was pressed while it showed (webOS hides it by itself only for the arrows).
+static HIDE_CURSOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn hide_cursor() {
+    HIDE_CURSOR.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn take_hide_cursor() -> bool {
+    HIDE_CURSOR.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The window the TV's media pipeline shows video in: a part of our surface handed to the compositor, which puts the
 /// decoded picture there, under what we draw (so the app draws transparent where it should show). The app asks for
 /// it before playing and lets it go after; its id arrives a moment later and goes in the pipeline's load payload.

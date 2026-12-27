@@ -246,6 +246,12 @@ pub fn run(mut app: impl App + 'static) -> Result<()> {
         if !app.frame(&mut renderer, &input) {
             break;
         }
+        if super::take_hide_cursor()
+            && let Some(input_manager) = &input_manager
+        {
+            input_manager.set_cursor_visibility(0);
+            connection.flush()?;
+        }
         let swapping_from = std::time::Instant::now();
         drawing += swapping_from - drawing_from;
         fill += renderer.fill;

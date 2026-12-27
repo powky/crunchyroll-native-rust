@@ -27,7 +27,7 @@ const DATA_DIR: &str = "/media/developer/apps/usr/palm/data/com.crunchyroll.webo
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let id = args.first().context("usage: spike <episode id | history> [--info] [--root]")?.clone();
+    let id = args.first().context("usage: spike <episode id | history> [--info | --timing] [--root]")?.clone();
     let dir = PathBuf::from(std::env::var("CRUNCHY_DATA_DIR").unwrap_or(DATA_DIR.into()));
     if !args.iter().any(|a| a == "--root") {
         become_owner_of(&dir)?;
@@ -63,6 +63,11 @@ async fn main() -> Result<()> {
     for sub in &stream.subtitles {
         log(&format!("subtitle {} {}", sub.locale, sub.format));
     }
+    if args.iter().any(|a| a == "--timing") {
+        let result = timing(&stream).await;
+        let _ = stream.invalidate().await;
+        return result;
+    }
     if args.iter().any(|a| a == "--info") {
         let _ = stream.invalidate().await;
         return Ok(());
@@ -71,6 +76,41 @@ async fn main() -> Result<()> {
     let _ = stream.invalidate().await;
     log("stream released");
     result
+}
+
+/// Each language's subtitles against the first one's, to tell a file that's out of step: when its lines start.
+async fn timing(stream: &Stream) -> Result<()> {
+    let mut tracks = Vec::new();
+    for sub in &stream.subtitles {
+        let bytes = reqwest::get(&sub.url).await?.error_for_status()?.bytes().await?;
+        let track = crunchy_core::subtitles::parse(&bytes, &sub.format)?;
+        let starts: Vec<i64> = track.cues.iter().filter(|cue| !cue.top).map(|cue| cue.start.as_millis() as i64).collect();
+        tracks.push((sub.locale.to_string(), starts));
+    }
+    tracks.sort();
+    let reference = tracks.iter().find(|(locale, _)| locale == "en-US").or(tracks.first()).cloned().context("no subtitles")?;
+    log(&format!("duration of the video and languages burned in: {:?}", stream.hard_subs.keys().map(|l| l.to_string()).collect::<Vec<_>>()));
+    for (locale, starts) in &tracks {
+        // the shift that lines up the most starts (within 0.15 s), looked for a minute each way
+        let best = (-600..=600i64)
+            .map(|step| step * 100)
+            .map(|shift| {
+                let hits = starts.iter().filter(|at| {
+                    let at = *at + shift;
+                    let near = reference.1.partition_point(|other| *other < at - 150);
+                    reference.1.get(near).is_some_and(|other| *other <= at + 150)
+                });
+                (hits.count(), -shift.abs(), shift)
+            })
+            .max()
+            .unwrap_or_default();
+        let at = |index: usize| starts.get(index).map_or(0.0, |ms| *ms as f64 / 1000.0);
+        log(&format!(
+            "{locale}: {} lines, first at {:.2} {:.2} {:.2} s, last at {:.2} s; {:.1} s from {} fits {} lines",
+            starts.len(), at(0), at(1), at(2), at(starts.len().saturating_sub(1)), -best.2 as f64 / 1000.0, reference.0, best.0
+        ));
+    }
+    Ok(())
 }
 
 async fn run(crunchy: &Crunchyroll, stream: &Stream, id: &str) -> Result<()> {
