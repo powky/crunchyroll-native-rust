@@ -19,6 +19,10 @@ pub enum Icon {
     Note,
     Search,
     Gear,
+    /// a box with a letter in it
+    Letter,
+    /// a box that says HD
+    Hd,
     Power,
     Sort,
     Star,
@@ -67,6 +71,8 @@ impl Icon {
             Icon::Note => "note",
             Icon::Search => "search",
             Icon::Gear => "gear",
+            Icon::Hd => "hd",
+            Icon::Letter => "letter",
             Icon::Power => "power",
             Icon::Sort => "sort",
             Icon::Star => "star",

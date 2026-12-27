@@ -1,7 +1,7 @@
 //! The player, laid out like the web app's (moonstone's video player in its Apple TV skin). The video fills the
 //! screen; a key brings up, over a fade at the bottom, the title and the times, a white progress bar and a row of
 //! round buttons: information, mark as watched and the thumbs on the left; the previous episode, play/pause and the
-//! next one in the middle; subtitles, their size, timing and colour, audio and quality on the right, each with its
+//! next one in the middle; subtitles, their size, font, colour and timing, audio and quality on the right, each with its
 //! menu above it. The focused button's name shows under it when Settings say so. The controls always come up on
 //! play/pause. With the controls hidden,
 //! OK is play/pause and left and right jump (5 seconds a press; held, further the longer it's held, up to 30); on the
@@ -27,7 +27,9 @@ use crate::player::{Playback, SoftSub, StreamHandle, SubtitlePlan, Wanted, plan}
 use super::i18n::{Text, t, tr};
 use super::languages;
 use super::pointer::{Act, Spot};
-use super::settings::{subtitle_colour_of, subtitle_colours, subtitle_delays, subtitle_scale_of, subtitle_sizes};
+use super::settings::{
+    subtitle_colour_of, subtitle_colours, subtitle_delays, subtitle_font_of, subtitle_fonts, subtitle_scale_of, subtitle_sizes,
+};
 use super::theme::*;
 use super::worker::{Command, Event, Worker};
 use super::ui::Ui;
@@ -148,12 +150,14 @@ enum MenuKind {
     SubtitleSize,
     SubtitleTiming,
     SubtitleColour,
+    SubtitleFont,
 }
 
 /// The subtitle settings menu's lines.
 const SIZE_LINE: &str = "@size";
 const TIMING_LINE: &str = "@timing";
 const COLOUR_LINE: &str = "@colour";
+const FONT_LINE: &str = "@font";
 /// A menu shows at most this many lines (it scrolls).
 const MENU_LINES: usize = 6;
 
@@ -242,6 +246,7 @@ pub struct PlayerPage {
     subtitle_scale: f32,
     subtitle_delay_ms: i32,
     subtitle_colour: Color,
+    subtitle_font: Font,
     /// when the lines on screen change next, to be drawn right then
     next_line: Option<Instant>,
     /// it was playing (not paused) when last seen, and the times it was picked up again after stopping
@@ -319,7 +324,7 @@ impl PlayerPage {
         let now = Instant::now();
         PlayerPage {
             card,
-            wanted: Wanted { audio: None, subtitles: None, max_height: 1080, from, drawn: true, adaptive: true },
+            wanted: Wanted { audio: None, subtitles: None, max_height: 1080, from, drawn: true, adaptive: true, fix_subtitles: true },
             requested: None,
             request: 0,
             playback: None,
@@ -340,6 +345,7 @@ impl PlayerPage {
             subtitle_scale: 1.0,
             subtitle_delay_ms: 0,
             subtitle_colour: Color(1.0, 1.0, 1.0, 1.0),
+            subtitle_font: Font::SemiBold,
             next_line: None,
             was_playing: false,
             resumes: 0,
@@ -775,7 +781,8 @@ impl PlayerPage {
         if let Some(file) = &file
             && self.subs.is_none()
         {
-            self.send(worker, Command::Subtitles { url: file.url.clone(), format: file.format.clone() });
+            let soft = self.playback.as_ref().map(|playback| playback.tracks.soft.clone()).unwrap_or_default();
+            self.send(worker, Command::Subtitles { sub: file.clone(), soft, fix: self.wanted.fix_subtitles });
         }
         self.drawn_sub = file;
     }
@@ -901,11 +908,11 @@ impl PlayerPage {
     fn open_menu(&mut self, kind: MenuKind, state: &State) {
         match kind {
             MenuKind::SubtitleStyle => {
-                let lines = [SIZE_LINE, TIMING_LINE, COLOUR_LINE].map(String::from).to_vec();
+                let lines = [SIZE_LINE, FONT_LINE, COLOUR_LINE, TIMING_LINE].map(String::from).to_vec();
                 self.menu = Some(Menu::new(kind, lines, usize::MAX));
                 return;
             }
-            MenuKind::SubtitleSize | MenuKind::SubtitleTiming | MenuKind::SubtitleColour => {
+            MenuKind::SubtitleSize | MenuKind::SubtitleTiming | MenuKind::SubtitleColour | MenuKind::SubtitleFont => {
                 return self.open_subtitle_menu(kind, state);
             }
             _ => {}
@@ -934,6 +941,7 @@ impl PlayerPage {
         let (options, current) = match kind {
             MenuKind::SubtitleSize => (subtitle_sizes(), state.settings.subtitle_size.clone()),
             MenuKind::SubtitleColour => (subtitle_colours(), state.settings.subtitle_colour.clone()),
+            MenuKind::SubtitleFont => (subtitle_fonts(), state.settings.subtitle_font.clone()),
             _ => (subtitle_delays(), state.settings.subtitle_delay_ms.to_string()),
         };
         let options: Vec<String> = options.into_iter().map(|(value, _)| value).collect();
@@ -947,6 +955,7 @@ impl PlayerPage {
         let line = match from {
             MenuKind::SubtitleSize => SIZE_LINE,
             MenuKind::SubtitleColour => COLOUR_LINE,
+            MenuKind::SubtitleFont => FONT_LINE,
             _ => TIMING_LINE,
         };
         if let Some(menu) = self.menu.as_mut()
@@ -962,12 +971,14 @@ impl PlayerPage {
         self.subtitle_scale = settings.subtitle_scale();
         self.subtitle_delay_ms = settings.subtitle_delay_ms;
         self.subtitle_colour = subtitle_colour_of(&settings.subtitle_colour);
+        self.subtitle_font = subtitle_font_of(&settings.subtitle_font);
         let Some(menu) = &self.menu else { return };
         let value = &menu.options[menu.focus];
         match menu.kind {
             MenuKind::SubtitleSize => self.subtitle_scale = subtitle_scale_of(value),
             MenuKind::SubtitleTiming => self.subtitle_delay_ms = value.parse().unwrap_or(0),
             MenuKind::SubtitleColour => self.subtitle_colour = subtitle_colour_of(value),
+            MenuKind::SubtitleFont => self.subtitle_font = subtitle_font_of(value),
             _ => {}
         }
     }
@@ -975,7 +986,10 @@ impl PlayerPage {
     fn menu_key(&mut self, key: Key, env: &mut Env) {
         let Some(menu) = self.menu.as_mut() else { return };
         let kind = menu.kind;
-        let sub = matches!(kind, MenuKind::SubtitleSize | MenuKind::SubtitleTiming | MenuKind::SubtitleColour);
+        let sub = matches!(
+            kind,
+            MenuKind::SubtitleSize | MenuKind::SubtitleTiming | MenuKind::SubtitleColour | MenuKind::SubtitleFont
+        );
         match key {
             Key::Up | Key::Down => {
                 menu.focus = if key == Key::Up {
@@ -995,6 +1009,7 @@ impl PlayerPage {
                     SIZE_LINE if kind == MenuKind::SubtitleStyle => self.open_subtitle_menu(MenuKind::SubtitleSize, env.state),
                     TIMING_LINE if kind == MenuKind::SubtitleStyle => self.open_subtitle_menu(MenuKind::SubtitleTiming, env.state),
                     COLOUR_LINE if kind == MenuKind::SubtitleStyle => self.open_subtitle_menu(MenuKind::SubtitleColour, env.state),
+                    FONT_LINE if kind == MenuKind::SubtitleStyle => self.open_subtitle_menu(MenuKind::SubtitleFont, env.state),
                     _ if sub => {
                         if changed {
                             self.choose(kind, value, env);
@@ -1042,6 +1057,11 @@ impl PlayerPage {
                 env.state.settings.subtitle_delay_ms = value.parse().unwrap_or(0);
                 env.state.settings.save();
                 self.subtitle_delay_ms = env.state.settings.subtitle_delay_ms;
+            }
+            MenuKind::SubtitleFont => {
+                self.subtitle_font = subtitle_font_of(&value);
+                env.state.settings.subtitle_font = value;
+                env.state.settings.save();
             }
             MenuKind::SubtitleColour => {
                 self.subtitle_colour = subtitle_colour_of(&value);
@@ -1147,7 +1167,7 @@ impl PlayerPage {
         for cue in track.at(at) {
             let lines = if cue.top { &mut top_lines } else { &mut bottom_lines };
             for line in cue.text.lines() {
-                lines.extend(ui.gfx.wrap(Font::SemiBold, size, line, max_w, 4));
+                lines.extend(ui.gfx.wrap(self.subtitle_font, size, line, max_w, 4));
             }
         }
         if bottom_lines.is_empty() && top_lines.is_empty() {
@@ -1157,10 +1177,10 @@ impl PlayerPage {
         let lowest = SCREEN_H - 72.0 - (SCREEN_H - 72.0 - self.y(TITLE_Y) + 32.0) * self.shown;
         let first = lowest - line_h * bottom_lines.len() as f32;
         for (index, line) in bottom_lines.iter().enumerate() {
-            outlined(ui, line, size, first + index as f32 * line_h, self.subtitle_colour);
+            outlined(ui, line, self.subtitle_font, size, first + index as f32 * line_h, self.subtitle_colour);
         }
         for (index, line) in top_lines.iter().enumerate() {
-            outlined(ui, line, size, 64.0 + index as f32 * line_h, self.subtitle_colour);
+            outlined(ui, line, self.subtitle_font, size, 64.0 + index as f32 * line_h, self.subtitle_colour);
         }
     }
 
@@ -1237,9 +1257,9 @@ impl PlayerPage {
                 Control::PlayPause => (Icon::Pause, false),
                 Control::Next => (Icon::NextEpisode, false),
                 Control::Subtitles => (Icon::Bubble, false),
-                Control::SubtitleStyle => (Icon::TextSize, false),
+                Control::SubtitleStyle => (Icon::Letter, false),
                 Control::Audio => (Icon::Speaker, false),
-                Control::Quality => (Icon::Gear, false),
+                Control::Quality => (Icon::Hd, false),
             };
             let (row_y, button) = (self.row_y(), self.size(BUTTON));
             draw_button(ui, cx, row_y + button / 2.0, button, icon, focused, selected, k);
@@ -1292,7 +1312,11 @@ impl PlayerPage {
     fn draw_menu(&self, ui: &mut Ui, menu: &Menu, state: &State) {
         let control = match menu.kind {
             MenuKind::Subtitles => Control::Subtitles,
-            MenuKind::SubtitleStyle | MenuKind::SubtitleSize | MenuKind::SubtitleTiming | MenuKind::SubtitleColour => {
+            MenuKind::SubtitleStyle
+            | MenuKind::SubtitleSize
+            | MenuKind::SubtitleTiming
+            | MenuKind::SubtitleColour
+            | MenuKind::SubtitleFont => {
                 Control::SubtitleStyle
             }
             MenuKind::Audio => Control::Audio,
@@ -1302,6 +1326,7 @@ impl PlayerPage {
             MenuKind::SubtitleSize => t("Subtitle size"),
             MenuKind::SubtitleTiming => t("Subtitle timing"),
             MenuKind::SubtitleColour => t("Subtitle colour"),
+            MenuKind::SubtitleFont => t("Subtitle font"),
             _ => control.name(false),
         };
         let cx = self.layout().iter().find(|(c, _)| *c == control).map_or(SCREEN_W - SIDE, |(_, x)| *x);
@@ -1316,6 +1341,7 @@ impl PlayerPage {
                 let ms = state.settings.subtitle_delay_ms.to_string();
                 subtitle_delays().into_iter().find(|(v, _)| *v == ms).map(|(_, label)| label)
             }
+            FONT_LINE => subtitle_fonts().into_iter().find(|(v, _)| *v == state.settings.subtitle_font).map(|(_, label)| label),
             COLOUR_LINE => {
                 subtitle_colours().into_iter().find(|(v, _)| *v == state.settings.subtitle_colour).map(|(_, label)| label)
             }
@@ -1358,7 +1384,9 @@ impl PlayerPage {
                     ui.gfx.text(Font::Regular, 27.0, r.x + 18.0, r.y + 12.0, &labels[index], ink, Some(r.w - 90.0 - set_w));
                 }
                 None => {
-                    ui.gfx.text(Font::Regular, 27.0, r.x + 18.0, r.y + 12.0, &labels[index], ink, Some(r.w - 70.0));
+                    // a font is named in itself
+                    let font = if menu.kind == MenuKind::SubtitleFont { subtitle_font_of(value) } else { Font::Regular };
+                    ui.gfx.text(font, 27.0, r.x + 18.0, r.y + 12.0, &labels[index], ink, Some(r.w - 70.0));
                     if index == menu.selected {
                         ui.gfx.icon(Icon::Check, r.x + r.w - 44.0, r.y + 16.0, 24.0, ink);
                     }
@@ -1450,6 +1478,7 @@ impl Page for PlayerPage {
         self.subtitle_scale = env.state.settings.subtitle_scale();
         self.subtitle_delay_ms = env.state.settings.subtitle_delay_ms;
         self.subtitle_colour = subtitle_colour_of(&env.state.settings.subtitle_colour);
+        self.subtitle_font = subtitle_font_of(&env.state.settings.subtitle_font);
         if self.card.kind == Kind::Episode {
             self.send(env.worker, Command::EpisodeRating(self.card.id.clone()));
         }
@@ -1482,8 +1511,12 @@ impl Page for PlayerPage {
             Event::PlaybackFailed(id, request, message) if *request == self.request && self.requested.as_ref() == Some(id) => {
                 self.failed_to_start(message.clone())
             }
-            Event::Subtitles(url, track) if self.drawn_sub.as_ref().is_some_and(|sub| sub.url == *url) => {
+            Event::Subtitles(url, track, moved) if self.drawn_sub.as_ref().is_some_and(|sub| sub.url == *url) => {
                 self.subs = Some((url.clone(), track.clone()));
+                if let Some(ms) = moved {
+                    let seconds = super::settings::seconds(ms.unsigned_abs() as f32 / 1000.0, 1);
+                    self.say(Text::Plain(tr!("Subtitles put back in sync ({}s)", seconds)));
+                }
             }
             Event::SubtitlesFailed(url) if self.drawn_sub.as_ref().is_some_and(|sub| sub.url == *url) => {
                 let locale = self.drawn_sub.take().map(|sub| sub.locale).unwrap_or_default();
@@ -1493,6 +1526,7 @@ impl Page for PlayerPage {
                     // burned into the picture instead, for this episode
                     eprintln!("crunchy: the {locale} subtitle file couldn't be read; burned in instead");
                     self.wanted.drawn = false;
+                    self.wanted.fix_subtitles = false;
                     self.reopen(env.worker, None);
                 } else {
                     self.say(Text::Key("Couldn’t load the subtitles"));
@@ -1565,6 +1599,7 @@ impl Page for PlayerPage {
                     MenuKind::SubtitleSize => self.subtitle_scale = subtitle_scale_of(&value),
                     MenuKind::SubtitleTiming => self.subtitle_delay_ms = value.parse().unwrap_or(0),
                     MenuKind::SubtitleColour => self.subtitle_colour = subtitle_colour_of(&value),
+                    MenuKind::SubtitleFont => self.subtitle_font = subtitle_font_of(&value),
                     _ => {}
                 }
             }
@@ -1976,14 +2011,14 @@ fn subtitle_change(tracks: &Tracks, value: &str, drawn: bool) -> SubtitleChange 
 }
 
 /// A line centred across the picture at `y`, in `fill` over a dark outline (readable on any picture).
-fn outlined(ui: &mut Ui, text: &str, size: f32, y: f32, fill: Color) {
-    let w = ui.gfx.measure(Font::SemiBold, size, text);
+fn outlined(ui: &mut Ui, text: &str, font: Font, size: f32, y: f32, fill: Color) {
+    let w = ui.gfx.measure(font, size, text);
     let x = (SCREEN_W - w) / 2.0;
     let edge = Color(0.0, 0.0, 0.0, 0.85);
     for (dx, dy) in [(-2.5, 0.0), (2.5, 0.0), (0.0, -2.5), (0.0, 2.5), (-1.8, -1.8), (1.8, -1.8), (-1.8, 1.8), (1.8, 1.8)] {
-        ui.gfx.text(Font::SemiBold, size, x + dx, y + dy, text, edge, None);
+        ui.gfx.text(font, size, x + dx, y + dy, text, edge, None);
     }
-    ui.gfx.text(Font::SemiBold, size, x, y, text, fill, None);
+    ui.gfx.text(font, size, x, y, text, fill, None);
 }
 
 /// The time the subtitles are looked up at: `delay_ms` later shows them later (they're looked up as of earlier).
@@ -2092,10 +2127,12 @@ fn option_name(kind: MenuKind, value: &str) -> String {
     match kind {
         MenuKind::SubtitleStyle if value == SIZE_LINE => t("Subtitle size").into(),
         MenuKind::SubtitleStyle if value == TIMING_LINE => t("Subtitle timing").into(),
+        MenuKind::SubtitleStyle if value == FONT_LINE => t("Subtitle font").into(),
         MenuKind::SubtitleStyle => t("Subtitle colour").into(),
         MenuKind::SubtitleSize => named(subtitle_sizes()),
         MenuKind::SubtitleTiming => named(subtitle_delays()),
         MenuKind::SubtitleColour => named(subtitle_colours()),
+        MenuKind::SubtitleFont => named(subtitle_fonts()),
         MenuKind::Subtitles if value == "off" => t("Off").into(),
         MenuKind::Subtitles | MenuKind::Audio => language_name(value),
         MenuKind::Quality if value == "adaptive" => t("Auto").into(),
@@ -2217,7 +2254,7 @@ mod tests {
         let mut env = Env { worker: &worker, state: &mut state };
         page.open_menu(MenuKind::SubtitleStyle, env.state);
         let menu = page.menu.as_ref().unwrap();
-        assert_eq!(menu.options, [SIZE_LINE, TIMING_LINE, COLOUR_LINE]);
+        assert_eq!(menu.options, [SIZE_LINE, FONT_LINE, COLOUR_LINE, TIMING_LINE]);
         assert_eq!(menu.focus, 0, "nothing ticked: the focus starts at the top");
         page.menu_key(Key::Down, &mut env);
         page.menu_key(Key::Down, &mut env);
@@ -2384,15 +2421,15 @@ mod tests {
         let mut state = state();
         let mut page = PlayerPage::new(episode("E1"));
         page.draw_subtitles_from(&worker, Some(sub("en-US")));
-        assert!(matches!(&sent(&mut commands)[..], [Command::Subtitles { url, .. }] if url.ends_with("en-US.ass")));
+        assert!(matches!(&sent(&mut commands)[..], [Command::Subtitles { sub, .. }] if sub.url.ends_with("en-US.ass")));
         page.draw_subtitles_from(&worker, Some(sub("en-US")));
         assert!(sent(&mut commands).is_empty(), "the same file isn't asked for twice");
         let track = Arc::new(crunchy_core::subtitles::Track::default());
         let mut env = Env { worker: &worker, state: &mut state };
         // a late answer for another file isn't taken
-        page.event(&Event::Subtitles("https://cdn/es-419.ass".into(), track.clone()), &mut env);
+        page.event(&Event::Subtitles("https://cdn/es-419.ass".into(), track.clone(), None), &mut env);
         assert!(page.subs.is_none());
-        page.event(&Event::Subtitles(sub("en-US").url, track), &mut env);
+        page.event(&Event::Subtitles(sub("en-US").url, track, None), &mut env);
         assert!(page.subs.is_some());
         page.draw_subtitles_from(&worker, Some(sub("es-419")));
         assert!(page.subs.is_none(), "the English lines don't stay up under Spanish");

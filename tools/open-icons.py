@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Writes assets/icons/open-icons.json, the icon set every build uses unless it asks for SF Symbols, from
-Framework7 Icons (MIT): `npm pack framework7-icons`, untar it, then
+Framework7 Icons (MIT), and for the ones it hasn't got Bootstrap Icons (MIT): `npm pack framework7-icons bootstrap-icons`,
+untar them, then
 
-    tools/open-icons.py path/to/package
+    tools/open-icons.py path/to/framework7-icons path/to/bootstrap-icons
 
 Each glyph keeps Framework7's 56-unit box, scaled to the app's 230-unit icon box, with the path's own translate
 baked in. `mirror` glyphs are flipped left to right; line icons get `b`, a stroke around the outline (in box units)
@@ -33,6 +34,9 @@ GLYPHS = {
     'tv': ('tv', 'bold'), 'sparkles': ('sparkles', ''), 'xmark': ('xmark', 'bold'), 'clock': ('clock_fill', ''),
     'film': ('film_fill', ''), 'rows': ('rectangle_grid_1x2_fill', ''),
 }
+# the app's name -> Bootstrap's: filled icons in a 16-unit box they fill to the edges, so they're drawn a little smaller
+BOOTSTRAP = {'hd': 'badge-hd-fill', 'letter': 'file-font-fill'}
+BOOTSTRAP_BOX, BOOTSTRAP_ROOM = 16.0, 16.8
 # coordinates each command takes, all of them pairs; Framework7's paths only use these, absolute
 PAIRS = {'M': 1, 'L': 1, 'C': 3, 'Z': 0}
 
@@ -80,8 +84,13 @@ def main():
         if 'bold' in options:
             entry['b'] = BOLD
         glyphs[name] = entry
+    bootstrap = Path(sys.argv[2])
+    for name, source in BOOTSTRAP.items():
+        # (their paths as they are: the app reads every SVG command)
+        d = ''.join(re.findall(r' d="([^"]*)"', (bootstrap / 'icons' / f'{source}.svg').read_text()))
+        glyphs[name] = {'w': BOOTSTRAP_BOX, 'h': BOOTSTRAP_BOX, 's': 230.0 / BOOTSTRAP_ROOM, 'd': d}
     out = Path(__file__).resolve().parent.parent / 'assets/icons/open-icons.json'
-    data = {'source': f'Framework7 Icons {version} (MIT, Vladimir Kharlampidi), see assets/icons/README.md', 'glyphs': glyphs}
+    data = {'source': f'Framework7 Icons {version} (MIT, Vladimir Kharlampidi) and Bootstrap Icons (MIT), see assets/icons/README.md', 'glyphs': glyphs}
     out.write_text(json.dumps(data, indent=1) + '\n')
     print(f'{out}: {len(glyphs)} glyphs from framework7-icons {version}')
 

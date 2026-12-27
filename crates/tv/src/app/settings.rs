@@ -27,8 +27,8 @@ pub struct Settings {
     pub(crate) path: PathBuf,
     /// adaptive (follows the network, up to 1080p: Crunchyroll has nothing taller), 1080p, 720p, 480p, 360p, 240p
     pub video_quality: String,
-    /// hardsub (burned into the picture, as Crunchyroll styles them) or softsub (drawn by the app where its font has
-    /// the language, else burned in)
+    /// softsub (drawn by the app where its fonts have the language, else burned in) or hardsub (burned into the picture,
+    /// as Crunchyroll styles them)
     pub subtitles: String,
     /// seek thumbnails (for the player)
     pub previews: bool,
@@ -36,6 +36,8 @@ pub struct Settings {
     pub skip_for: u32,
     /// drawn subtitles' size: small, normal, large, huge
     pub subtitle_size: String,
+    /// drawn subtitles' font: inter, fira-sans, nunito, noto-serif
+    pub subtitle_font: String,
     /// drawn subtitles shown this many milliseconds later (earlier when negative)
     pub subtitle_delay_ms: i32,
     /// drawn subtitles' colour: white, yellow, cyan, green, pink
@@ -70,10 +72,11 @@ impl Default for Settings {
         Settings {
             path: PathBuf::new(),
             video_quality: "adaptive".into(),
-            subtitles: "hardsub".into(),
+            subtitles: "softsub".into(),
             previews: true,
             skip_for: 10,
             subtitle_size: "normal".into(),
+            subtitle_font: "inter".into(),
             subtitle_delay_ms: 0,
             subtitle_colour: "white".into(),
             small_controls: false,
@@ -105,9 +108,11 @@ impl Settings {
         settings
     }
 
-    /// One-time changes to saved settings. 1: 4K, never played (Crunchyroll's streams stop at 1080p), is 1080p.
+    /// One-time changes to saved settings. 1: subtitles drawn by the app (the setting was there, but nothing read it, so
+    /// what it says is no choice of anybody's), and 4K, never played (Crunchyroll's streams stop at 1080p), is 1080p.
     fn migrate(&mut self) {
         if self.version < 1 {
+            self.subtitles = "softsub".into();
             if self.video_quality == "2160p" {
                 self.video_quality = "1080p".into();
             }
@@ -146,6 +151,7 @@ enum Row {
     Previews,
     SkipFor,
     SubtitleSize,
+    SubtitleFont,
     SubtitleTiming,
     SubtitleColour,
     ControlsSize,
@@ -172,6 +178,7 @@ impl Row {
             Row::Previews => t("Previews"),
             Row::SkipFor => t("Show “Skip intro”"),
             Row::SubtitleSize => t("Subtitle size"),
+            Row::SubtitleFont => t("Subtitle font"),
             Row::SubtitleTiming => t("Subtitle timing"),
             Row::SubtitleColour => t("Subtitle colour"),
             Row::ControlsSize => t("Controls size"),
@@ -193,11 +200,12 @@ impl Row {
 
     fn icon(self) -> Icon {
         match self {
-            Row::Quality => Icon::Tv,
+            Row::Quality => Icon::Hd,
             Row::Subtitles | Row::SubtitleLanguage => Icon::Bubble,
             Row::Previews => Icon::Photo,
             Row::SkipFor => Icon::Skip,
             Row::SubtitleSize => Icon::TextSize,
+            Row::SubtitleFont => Icon::Letter,
             Row::SubtitleTiming => Icon::Clock,
             Row::SubtitleColour => Icon::Sparkles,
             Row::ControlsSize => Icon::TextSize,
@@ -223,15 +231,20 @@ impl Row {
 /// Subtitle timing's steps, in milliseconds: earlier (negative) or later.
 const SUBTITLE_DELAYS: [i32; 13] = [-1000, -750, -500, -300, -200, -100, 0, 100, 200, 300, 500, 750, 1000];
 
-/// "0.25 s later", with the interface's decimal separator.
+/// "0.25s later", with the interface's decimal separator.
 fn delay_label(ms: i32) -> String {
     if ms == 0 {
         return t("In sync").into();
     }
-    let seconds = format!("{:.2}", ms.unsigned_abs() as f32 / 1000.0);
-    let seconds = seconds.trim_end_matches('0').trim_end_matches('.').to_string();
-    let seconds = if i18n::lang() == Lang::En { seconds } else { seconds.replace('.', ",") };
-    if ms < 0 { tr!("{} s earlier", seconds) } else { tr!("{} s later", seconds) }
+    let seconds = seconds(ms.unsigned_abs() as f32 / 1000.0, 2);
+    if ms < 0 { tr!("{}s earlier", seconds) } else { tr!("{}s later", seconds) }
+}
+
+/// A number of seconds with up to `decimals`, the interface's decimal separator and no zeros at the end.
+pub fn seconds(value: f32, decimals: usize) -> String {
+    let text = format!("{value:.decimals$}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if i18n::lang() == Lang::En { text.into() } else { text.replace('.', ",") }
 }
 
 impl Settings {
@@ -257,6 +270,24 @@ pub fn subtitle_sizes() -> Vec<(String, String)> {
         .iter()
         .map(|(value, label)| (value.to_string(), label.to_string()))
         .collect()
+}
+
+/// Subtitle font's choices: Inter is the interface's; Fira Sans is close to Crunchyroll's own.
+pub fn subtitle_fonts() -> Vec<(String, String)> {
+    [("inter", "Inter"), ("fira-sans", "Fira Sans"), ("nunito", "Nunito"), ("noto-serif", "Noto Serif")]
+        .iter()
+        .map(|(value, label)| (value.to_string(), label.to_string()))
+        .collect()
+}
+
+/// The font drawn subtitles are in (Inter for anything unknown).
+pub fn subtitle_font_of(font: &str) -> Font {
+    match font {
+        "fira-sans" => Font::FiraSans,
+        "nunito" => Font::Nunito,
+        "noto-serif" => Font::NotoSerif,
+        _ => Font::SemiBold,
+    }
 }
 
 /// Subtitle colour's choices.
@@ -289,8 +320,8 @@ const CONTENT_LANGUAGES: [&str; 11] =
 fn sections(settings: &Settings) -> Vec<(&'static str, Vec<Row>)> {
     let mut playback = vec![Row::Quality, Row::Subtitles];
     // burned-in subtitles are part of the picture: there's nothing to set about them
-    if settings.subtitles == "softsub" {
-        playback.extend([Row::SubtitleSize, Row::SubtitleTiming, Row::SubtitleColour]);
+    if settings.subtitles != "hardsub" {
+        playback.extend([Row::SubtitleSize, Row::SubtitleFont, Row::SubtitleColour, Row::SubtitleTiming]);
     }
     playback.extend([Row::Previews, Row::SkipFor, Row::ControlsSize, Row::ButtonNames]);
     vec![
@@ -319,10 +350,11 @@ fn options(row: Row, state: &State) -> Vec<(String, String)> {
             ("360p", "360p"),
             ("240p", "240p"),
         ]),
-        Row::Subtitles => pairs(&[("hardsub", t("Burned into the video (Hardsub)")), ("softsub", t("Drawn by the app (Softsub)"))]),
+        Row::Subtitles => pairs(&[("softsub", t("Drawn by the app (Softsub)")), ("hardsub", t("Burned into the video (Hardsub)"))]),
         Row::Previews => pairs(&[("yes", t("Yes")), ("no", t("No"))]),
         Row::SkipFor => [5, 10, 15, 30].iter().map(|seconds| (seconds.to_string(), tr!("{} seconds", seconds))).collect(),
         Row::SubtitleSize => subtitle_sizes(),
+        Row::SubtitleFont => subtitle_fonts(),
         Row::SubtitleTiming => subtitle_delays(),
         Row::SubtitleColour => subtitle_colours(),
         Row::FirstRow => pairs(&[("suggestions", t("Suggestions")), ("continue", t("Continue watching"))]),
@@ -366,6 +398,7 @@ fn value(row: Row, state: &State) -> Option<String> {
         Row::Previews => if s.previews { "yes" } else { "no" }.into(),
         Row::SkipFor => s.skip_for.to_string(),
         Row::SubtitleSize => s.subtitle_size.clone(),
+        Row::SubtitleFont => s.subtitle_font.clone(),
         Row::SubtitleTiming => s.subtitle_delay_ms.to_string(),
         Row::SubtitleColour => s.subtitle_colour.clone(),
         Row::ControlsSize => if s.small_controls { "small" } else { "normal" }.into(),
@@ -427,6 +460,7 @@ impl SettingsPage {
             Row::Previews => s.previews = chosen == "yes",
             Row::SkipFor => s.skip_for = chosen.parse().unwrap_or(10),
             Row::SubtitleSize => s.subtitle_size = chosen.into(),
+            Row::SubtitleFont => s.subtitle_font = chosen.into(),
             Row::SubtitleTiming => s.subtitle_delay_ms = chosen.parse().unwrap_or(0),
             Row::SubtitleColour => s.subtitle_colour = chosen.into(),
             Row::ControlsSize => s.small_controls = chosen == "small",
@@ -574,7 +608,9 @@ impl Page for SettingsPage {
                 ui.hit(row_rect(y, false), Spot::new(1, 0, index));
                 draw_row_box(ui, r, look);
                 let ink = if look { BG } else { TEXT };
-                ui.gfx.text(Font::Regular, 25.0, r.x + 26.0, r.y + 23.0, label, ink, Some(r.w - 100.0));
+                // a font is named in itself
+                let font = if *row == Row::SubtitleFont { subtitle_font_of(v) } else { Font::Regular };
+                ui.gfx.text(font, 25.0, r.x + 26.0, r.y + 23.0, label, ink, Some(r.w - 100.0));
                 if Some(v) == current.as_ref() {
                     ui.gfx.icon(Icon::Check, r.x + r.w - 26.0 - 26.0, r.y + 25.0, 26.0, ink);
                 }
@@ -670,31 +706,35 @@ mod tests {
     }
 
     #[test]
-    fn old_settings_keep_their_subtitles_and_lose_4k() {
+    fn old_settings_get_drawn_subtitles_and_lose_4k_once() {
         let dir = crate::app::testing::dir();
-        let saved = |text: &str| {
-            std::fs::write(dir.join("settings.json"), text).unwrap();
-            Settings::load(&dir)
-        };
-        let settings = saved(r#"{"video_quality":"2160p","subtitles":"hardsub"}"#);
-        assert_eq!((settings.subtitles.as_str(), settings.video_quality.as_str()), ("hardsub", "1080p"));
+        std::fs::write(dir.join("settings.json"), r#"{"video_quality":"2160p","subtitles":"hardsub"}"#).unwrap();
+        let mut settings = Settings::load(&dir);
+        assert_eq!((settings.subtitles.as_str(), settings.video_quality.as_str()), ("softsub", "1080p"));
         assert_eq!(settings.version, super::VERSION);
-        assert_eq!(saved(r#"{"subtitles":"softsub"}"#).subtitles, "softsub", "chosen before: now it's done");
-        assert_eq!(saved("{}").subtitles, "hardsub", "burned in unless chosen otherwise");
+        // chosen afterwards, it stays
+        settings.subtitles = "hardsub".into();
+        settings.save();
+        assert_eq!(Settings::load(&dir).subtitles, "hardsub");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn what_only_drawn_subtitles_have_shows_only_with_them() {
         let mut settings = Settings::default();
-        let has = |settings: &Settings, row: Row| SettingsPage::rows(settings).iter().any(|r| *r == row);
-        for row in [Row::SubtitleSize, Row::SubtitleTiming, Row::SubtitleColour] {
-            assert!(!has(&settings, row));
-        }
-        settings.subtitles = "softsub".into();
-        for row in [Row::SubtitleSize, Row::SubtitleTiming, Row::SubtitleColour] {
-            assert!(has(&settings, row));
-        }
+        let rows = [Row::SubtitleSize, Row::SubtitleFont, Row::SubtitleColour, Row::SubtitleTiming];
+        let shown = |settings: &Settings| SettingsPage::rows(settings).iter().filter(|row| rows.contains(row)).count();
+        assert_eq!(shown(&settings), 4, "drawn is the default");
+        settings.subtitles = "hardsub".into();
+        assert_eq!(shown(&settings), 0);
+    }
+
+    #[test]
+    fn subtitle_fonts_all_have_one_of_their_own() {
+        let fonts: std::collections::HashSet<_> = super::subtitle_fonts().iter().map(|(value, _)| super::subtitle_font_of(value)).collect();
+        assert_eq!(fonts.len(), 4);
+        assert_eq!(super::subtitle_font_of("nonsense"), super::subtitle_font_of("inter"));
+        assert_eq!(Settings::default().subtitle_font, "inter");
     }
 
     #[test]

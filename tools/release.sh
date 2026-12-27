@@ -23,7 +23,9 @@ mkdir -p build/app/licenses
 cp vendor/crunchyroll-rs/LICENSE-MIT build/app/licenses/crunchyroll-rs-MIT.txt
 cp vendor/crunchyroll-rs/LICENSE-APACHE build/app/licenses/crunchyroll-rs-Apache-2.0.txt
 cp assets/icons/LICENSE-framework7-icons.txt build/app/licenses/framework7-icons-MIT.txt
+cp assets/icons/LICENSE-bootstrap-icons.txt build/app/licenses/bootstrap-icons-MIT.txt
 cp assets/fonts/Inter-OFL.txt build/app/licenses/inter-OFL.txt
+for font in FiraSans Nunito NotoSerif NotoSansSymbols; do cp "assets/fonts/$font-OFL.txt" "build/app/licenses/$font-OFL.txt"; done
 export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
 # (the app's own crates out, and no local paths: "crunchyroll-rs v0.19.1 (/…/vendor/crunchyroll-rs)")
 cargo tree -p crunchy-tv -e normal --target armv7-unknown-linux-gnueabi --prefix none -f "{p} — {l}" \

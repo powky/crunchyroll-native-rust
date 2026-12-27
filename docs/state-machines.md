@@ -212,7 +212,7 @@ Implicit state from `requested`/`request`, `playback`, `started`, `failed`, `sto
 | any | menu change (audio/subtitles/quality) | | Opening (same position) | new `request` |
 
 Subtitles (`wanted.subtitles`, `wanted.drawn` from Settings, `drawn_sub`, `subs`, `held_stream`): what a language
-becomes is `player::plan` — off or the audio's own language: none; drawn by the app when Settings say so (burned in is the default) and the font
+becomes is `player::plan` — off or the audio's own language: none; drawn by the app unless Settings say burned in and the font
 has it (Latin, Greek, Cyrillic); else burned in when the stream has it that way; else drawn anyway.
 
 | From | Choice / event | To | Effect |
@@ -222,6 +222,9 @@ has it (Latin, Greek, Cyrillic); else burned in when the stream has it that way;
 | drawn `a` | `Subtitles(url)` | lines shown | only for the file wanted now |
 | drawn `a` | `SubtitlesFailed(url)` | burned-in `a` (reopen) if the stream has it, else none and a toast | |
 | Opening | `Playback` | its `tracks.drawn` shown | `held_stream` dropped (the new playback holds the session) |
+
+Every file drawn is checked against the video's other languages first (`subtitles::out_of_step`) and moved when they
+say it's off; with burned-in ones chosen, opening the video checks the language wanted (up to 1.5 s) and draws it if it is.
 
 After a seek, lines follow the player's position as soon as it's within 10 s before the target (the keyframe the picture starts on) rather than waiting out the bar's hold. Lines show at the position the player last reported run on while playing (it reports 4 times a second), at most
 0.5 s past it; none while scrubbing or a seek is being taken in.
@@ -403,7 +406,8 @@ code runs; `chrono` and `ttf-parser` are unmaintained, not vulnerable.
 ### Settings that weren't connected (December 2026)
 
 - **Subtitles: "Drawn by the app"** was read by nothing: every choice played burned-in subtitles. It now draws them
-  (above); burned in is still the default. Their size, timing and colour only show in Settings while it's chosen.
+  (above) and is the default; settings version 1 moves everyone to it once. Their size, font, colour and timing only
+  show in Settings while it's chosen.
 - **Video quality: "4K (2160p)"** played at 1080p (the cap in `max_height`; Crunchyroll has nothing taller): gone,
   saved ones moved to 1080p. **"Automatic"** never adapted (one rendition for the whole video); it now does (§9).
 - **Subtitle size** and **Subtitle timing** (−1 s to +1 s) added for drawn subtitles.

@@ -1,10 +1,11 @@
-//! Text: Inter rasterised by fontdue into one atlas texture, glyph by glyph as they're first drawn, at the
+//! Text: Inter (and the fonts subtitles can be in) rasterised by fontdue into one atlas texture, glyph by glyph as they're first drawn, at the
 //! framebuffer's pixel size so text is sharp. Layout is single lines (with an ellipsis) and greedy word wrap — all
 //! the UI needs.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use fontdue::{Font as FontFace, FontSettings};
 use glow::HasContext;
 
@@ -20,6 +21,10 @@ pub enum Font {
     Regular,
     SemiBold,
     Bold,
+    /// the others subtitles can be in
+    FiraSans,
+    Nunito,
+    NotoSerif,
 }
 
 /// Where a glyph is in the atlas, in logical pixels relative to the pen position and baseline.
@@ -46,7 +51,7 @@ struct Glyph {
 }
 
 pub struct TextAtlas {
-    faces: [FontFace; 3],
+    faces: Faces,
     texture: Texture,
     pixels: Vec<u8>,
     /// the atlas's side in pixels
@@ -63,26 +68,56 @@ pub struct TextAtlas {
     scale: f32,
 }
 
-fn face_index(font: Font) -> usize {
-    match font {
-        Font::Regular => 0,
-        Font::SemiBold => 1,
-        Font::Bold => 2,
+/// The fonts, each read the first time it's needed (reading one takes the TV a while, and most are only for subtitles).
+/// The last two stand in for glyphs the others haven't got: the rest of Inter (the interface's only has Western European
+/// letters), then symbols (♪).
+#[derive(Default)]
+struct Faces([OnceCell<FontFace>; 8]);
+
+const FACES: [&[u8]; 8] = [
+    include_bytes!("../../../../assets/fonts/Inter-Regular.ttf"),
+    include_bytes!("../../../../assets/fonts/Inter-SemiBold.ttf"),
+    include_bytes!("../../../../assets/fonts/Inter-ExtraBold.ttf"),
+    include_bytes!("../../../../assets/fonts/FiraSans-SemiBold.ttf"),
+    include_bytes!("../../../../assets/fonts/Nunito-Bold.ttf"),
+    include_bytes!("../../../../assets/fonts/NotoSerif-SemiBold.ttf"),
+    include_bytes!("../../../../assets/fonts/Inter-More.ttf"),
+    include_bytes!("../../../../assets/fonts/NotoSansSymbols-SemiBold.ttf"),
+];
+const STAND_INS: [usize; 2] = [6, 7];
+
+impl Faces {
+    fn face(&self, index: usize) -> &FontFace {
+        self.0[index].get_or_init(|| FontFace::from_bytes(FACES[index], FontSettings::default()).expect("a font of ours"))
+    }
+
+    fn of(&self, font: Font) -> &FontFace {
+        self.face(match font {
+            Font::Regular => 0,
+            Font::SemiBold => 1,
+            Font::Bold => 2,
+            Font::FiraSans => 3,
+            Font::Nunito => 4,
+            Font::NotoSerif => 5,
+        })
+    }
+
+    /// The font `ch` is drawn in: `font`, or the first stand-in that has it.
+    fn with(&self, font: Font, ch: char) -> &FontFace {
+        let own = self.of(font);
+        if own.lookup_glyph_index(ch) != 0 || ch.is_control() {
+            return own;
+        }
+        STAND_INS.iter().map(|index| self.face(*index)).find(|face| face.lookup_glyph_index(ch) != 0).unwrap_or(own)
     }
 }
 
 impl TextAtlas {
     pub fn new(gl: &glow::Context) -> Result<TextAtlas> {
-        let load = |bytes: &[u8]| FontFace::from_bytes(bytes, FontSettings::default()).map_err(|e| anyhow!(e));
-        let faces = [
-            load(include_bytes!("../../../../assets/fonts/Inter-Regular.ttf"))?,
-            load(include_bytes!("../../../../assets/fonts/Inter-SemiBold.ttf"))?,
-            load(include_bytes!("../../../../assets/fonts/Inter-ExtraBold.ttf"))?,
-        ];
         let pixels = vec![0u8; (ATLAS_1X * ATLAS_1X * 4) as usize];
         let texture = unsafe { super::upload(gl, ATLAS_1X, ATLAS_1X, super::PixelFormat::Rgba, Some(&pixels))? };
         Ok(TextAtlas {
-            faces,
+            faces: Faces::default(),
             texture,
             pixels,
             size: ATLAS_1X,
@@ -136,7 +171,7 @@ impl TextAtlas {
 
     pub fn ascent(&self, font: Font, size: f32) -> f32 {
         let px = self.px(size) as f32;
-        self.faces[face_index(font)]
+        self.faces.of(font)
             .horizontal_line_metrics(px)
             .map(|m| m.ascent / self.scale)
             .unwrap_or(size * 0.8)
@@ -147,7 +182,7 @@ impl TextAtlas {
         if let Some(glyph) = self.glyphs.get(&(font, ch, px)) {
             return *glyph;
         }
-        let (metrics, coverage) = self.faces[face_index(font)].rasterize(ch, px as f32);
+        let (metrics, coverage) = self.faces.with(font, ch).rasterize(ch, px as f32);
         let advance = metrics.advance_width / self.scale;
         let mut cell = None;
         if metrics.width > 0 && metrics.height > 0 {
@@ -212,7 +247,7 @@ impl TextAtlas {
 
     fn kern(&self, font: Font, size: f32, left: char, right: char) -> f32 {
         let px = self.px(size) as f32;
-        self.faces[face_index(font)].horizontal_kern(left, right, px).unwrap_or(0.0) / self.scale
+        self.faces.of(font).horizontal_kern(left, right, px).unwrap_or(0.0) / self.scale
     }
 
     /// Glyph positions for one line, cut with "…" when it's wider than `max_width`.
@@ -313,5 +348,34 @@ impl TextAtlas {
                 glow::PixelUnpackData::Slice(Some(&self.pixels[start..end])),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL: [Font; 6] = [Font::Regular, Font::SemiBold, Font::Bold, Font::FiraSans, Font::Nunito, Font::NotoSerif];
+
+    #[test]
+    fn every_language_that_is_drawn_has_its_letters_in_every_font() {
+        // before: only Western European ones, and the rest came out as boxes
+        let lines = [
+            "¿Qué pasó, señor? ¡Así es!", "Œuvre, là-bas, où ça ?", "Größe, Übung", "Não, coração", "Perché no?",
+            "Zażółć gęślą jaźń", "Şimdi değil, İyi ışık", "Привет, как дела?", "Đừng lo, tôi ở đây rồi", "Őrült űr", "Καλημέρα", "♪ la la ♫ “…” — ’",
+        ];
+        let faces = Faces::default();
+        for font in ALL {
+            for ch in lines.iter().flat_map(|line| line.chars()) {
+                assert_ne!(faces.with(font, ch).lookup_glyph_index(ch), 0, "{font:?} has no {ch:?}, nor a stand-in");
+            }
+        }
+    }
+
+    #[test]
+    fn a_font_is_only_read_when_its_used() {
+        let faces = Faces::default();
+        faces.with(Font::SemiBold, 'a');
+        assert_eq!(faces.0.iter().filter(|face| face.get().is_some()).count(), 1);
     }
 }

@@ -10,10 +10,14 @@ Most of this release comes from [zoeysmith37's fork](https://github.com/zoeysmit
 - **The Magic Remote's pointer works.** Point at anything to focus it, click to choose it, and turn the wheel to
   scroll. In the player, moving the pointer brings the controls up and a click on the bar goes there. The arrows hide
   the pointer and everything is as before.
-- **Subtitles drawn by the app**, if you want them: Settings → Playback → Subtitles → "Drawn by the app". The language
-  changes at once, with no black screen, and their size, timing and colour can be set there or in the player, with a
-  live preview. They're plain text: signs show at the top instead of in their place. Burned-in subtitles, with
-  Crunchyroll's own styling, are still the default, and still used for languages the font hasn't got.
+- **Subtitles drawn by the app**, now the default. The language changes at once, with no black screen, and their size,
+  font (Inter, Fira Sans, Nunito or Noto Serif), colour and timing can be set in Settings or from a new button in the
+  player, with a live preview. They're plain text: signs show at the top instead of in their place. For Crunchyroll's
+  own styling, choose Settings → Playback → Subtitles → "Burned into the video"; that's also what plays in languages the
+  fonts haven't got.
+- **Subtitles that Crunchyroll has out of sync are put right.** Some episodes have a language whole seconds off (Dragon
+  Ball Super 77 and 78 in Spanish are 15 s early, burned in too). The app compares it with the episode's other
+  languages and moves it when they agree, and says so on screen. When it isn't certain it leaves them as they are.
 - **Automatic quality that follows the network.** It starts at 1080p and only drops when the network can't keep up:
   with plenty of video ready, one slow moment is waited out. It goes back up once the network has recovered. A fixed
   quality stays fixed.
@@ -29,7 +33,7 @@ Most of this release comes from [zoeysmith37's fork](https://github.com/zoeysmit
 
 - **Video stays encrypted all the way to the TV's secure decoder.** It used to go through the app's memory already
   decrypted on its way to the TV's player; now LG's library wraps it for the TV's secure video path, as on newer TVs.
-- The player's buttons no longer show their names, unless Settings say so.
+- The player's buttons no longer show their names, unless Settings say so, and quality is an HD box instead of a gear.
 - Holding an arrow on the seek bar speeds up much faster: a whole episode takes about 3.5 s.
 - Changing burned-in subtitles or the quality is faster: it plays from the stream already open, without taking a
   second one from the account.

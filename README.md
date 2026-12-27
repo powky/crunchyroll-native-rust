@@ -70,8 +70,8 @@ home screen and 136 MB for the web app plus 59 MB for its service
   rebuffering, and OK to resume where it was if the TV takes the decoder back (it does when a paused video sits under
   the screensaver). If the network drops, it reconnects by itself.
 - **Magic Remote:** point, click and scroll anywhere, or use the arrows as always.
-- **Subtitles your way:** burned in, with Crunchyroll's own styling (the default), or drawn by the app, which changes
-  language at once and lets you set their size, timing and colour.
+- **Subtitles your way:** drawn by the app (the default), which changes language at once, lets you set their size, font,
+  colour and timing, and puts right the ones Crunchyroll has out of sync; or burned in, with Crunchyroll's own styling.
 - **Quick to start:** the episode behind the focused play button (or card) is looked up ahead, so pressing OK goes
   straight to asking for the stream; the episode's still fills the screen while it loads and fades into the video.
 - **The best stream your network carries:** it starts at the highest-bitrate 1080p rendition (Crunchyroll's maximum on
@@ -207,8 +207,8 @@ attach `crunchy.log` (and `crunchy.log.1`, the run before) from
   and the style of the tab bar.
 - [webosbrew](https://www.webosbrew.org) — the webOS Wayland protocol definitions, Homebrew Channel, Dev Manager and
   everything the community has documented.
-- [Inter](https://rsms.me/inter/) by Rasmus Andersson and [Framework7 Icons](https://github.com/framework7io/framework7-icons)
-  by Vladimir Kharlampidi. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+- [Inter](https://rsms.me/inter/) by Rasmus Andersson, [Framework7 Icons](https://github.com/framework7io/framework7-icons)
+  by Vladimir Kharlampidi, and for subtitles Fira Sans, Nunito and Noto. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ## Disclaimer
 
