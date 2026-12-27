@@ -299,8 +299,8 @@ impl Drop for Player {
 }
 
 /// The TV's Chromium sends this for Crunchyroll (captured with ls-monitor on webOS 6), the video window and start
-/// included. With the newer Widevine library the secure video path is named too (`svpVersion`, `drm.type`), as
-/// Kodi's webOS pipeline does for Widevine.
+/// included, plus the secure video path the samples go down (`svpVersion`, `drm.type`), as Kodi's webOS pipeline does
+/// for Widevine.
 fn load_payload((width, height): (u16, u16), setup: &Setup, from: Duration, drm: &PipelineDrm) -> String {
     let mut payload = serde_json::json!({"args": [{
         "mediaTransportType": "BUFFERSTREAM",
@@ -914,7 +914,7 @@ mod tests {
     }
 
     #[test]
-    fn the_legacy_payload_is_the_one_chromium_sent_on_webos_6() {
+    fn without_a_secure_path_the_payload_is_the_one_chromium_sent_on_webos_6() {
         let payload: serde_json::Value =
             serde_json::from_str(&load_payload((1920, 1080), &setup(), Duration::from_secs(3), &PipelineDrm::default()))
                 .unwrap();
@@ -927,7 +927,7 @@ mod tests {
     }
 
     #[test]
-    fn the_wrapper_payload_names_the_secure_video_path_like_kodi() {
+    fn the_payload_names_the_secure_video_path_like_kodi() {
         let drm = PipelineDrm { svp_version: Some(40), drm_type: Some("WIDEVINE_MODULAR".into()) };
         let payload: serde_json::Value =
             serde_json::from_str(&load_payload((1920, 1080), &setup(), Duration::ZERO, &drm)).unwrap();

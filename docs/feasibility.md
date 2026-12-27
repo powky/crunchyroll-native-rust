@@ -49,8 +49,11 @@ either sat idle (the CDN's HTTPS) or fetched the init segments and `sidx` and th
 - EME runs in-process: `libwvcdm_shared.so` is a Chromium library CDM (interface 10: `CreateCdmInstance`,
   `InitializeCdmModule_10`). We host it like Chromium (`Initialize(false, false, false)`, the license server's service
   certificate, a temporary CENC session); the license comes from Crunchyroll's proxy with the stream's token.
-  Initialized that way, **`Decrypt` hands back clear samples** (SW_SECURE_CRYPTO, what the web app asks for too), so
-  the pipeline is loaded without `drm`/`svpVersion` and fed plain elementary streams.
+  `Decrypt` takes the stream type as a third argument, and it decides what comes back. Audio comes back clear. Video
+  comes back wrapped, still encrypted, for the TV's secure video path (an `ibpi` record), and then the pipeline has to be
+  told: `svpVersion` 40 and `drm.type` `WIDEVINE_MODULAR`. Confirmed on the C1 on 2026-12-26: without them it decodes
+  the wrapping as the picture (grey, broken blocks); with them it plays, and a screen capture shows black, as it should.
+  Up to 1.0.4 the argument wasn't passed and video happened to come back clear, fed as plain elementary streams.
 - Samples: fMP4 demuxed (`trun`, `senc`), H.264 rewritten to Annex B with SPS/PPS before keyframes, AAC behind ADTS
   headers; subsamples adjusted so the encrypted runs keep their offsets.
 - `StarfishMediaAPIs` (libplayerAPIs) through its mangled symbols: constructed with no id (the argument is the media

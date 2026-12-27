@@ -71,14 +71,11 @@ impl Backend {
         self == Backend::Wrapper
     }
 
-    /// What the media pipeline's load payload says about the samples.
+    /// What the media pipeline's load payload says about the samples. `Decrypt` wraps video for the secure video path
+    /// (an `ibpi` record), so the pipeline has to be told, whichever the library: without it the C1 (webOS 6) decodes
+    /// the wrapping as if it were the picture, all grey and broken.
     fn pipeline(self) -> PipelineDrm {
-        match self {
-            Backend::Legacy => PipelineDrm::default(),
-            Backend::Wrapper => {
-                PipelineDrm { svp_version: Some(SVP_VERSION_40), drm_type: Some("WIDEVINE_MODULAR".to_string()) }
-            }
-        }
+        PipelineDrm { svp_version: Some(SVP_VERSION_40), drm_type: Some("WIDEVINE_MODULAR".to_string()) }
     }
 }
 
@@ -1063,8 +1060,11 @@ mod tests {
 
     #[test]
     fn drm_json_says_how_the_pipeline_is_told() {
-        assert_eq!(config("{}").pipeline(Backend::Legacy), PipelineDrm::default());
-        assert_eq!(config("{}").pipeline(Backend::Wrapper).svp_version, Some(40));
+        for backend in [Backend::Legacy, Backend::Wrapper] {
+            let usual = config("{}").pipeline(backend);
+            assert_eq!(usual.svp_version, Some(40), "video always goes down the secure path");
+            assert_eq!(usual.drm_type.as_deref(), Some("WIDEVINE_MODULAR"));
+        }
         let plain = config(r#"{"svpVersion": 0, "drmType": ""}"#);
         assert_eq!(plain.pipeline(Backend::Wrapper), PipelineDrm::default());
         assert_eq!(config(r#"{"svpVersion": 30}"#).pipeline(Backend::Wrapper).svp_version, Some(30));

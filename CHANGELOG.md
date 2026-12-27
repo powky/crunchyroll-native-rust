@@ -27,6 +27,8 @@ Most of this release comes from [zoeysmith37's fork](https://github.com/zoeysmit
 
 ### Changed
 
+- **Video stays encrypted all the way to the TV's secure decoder.** It used to go through the app's memory already
+  decrypted on its way to the TV's player; now LG's library wraps it for the TV's secure video path, as on newer TVs.
 - The player's buttons no longer show their names, unless Settings say so.
 - Holding an arrow on the seek bar speeds up much faster: a whole episode takes about 3.5 s.
 - Changing burned-in subtitles or the quality is faster: it plays from the stream already open, without taking a

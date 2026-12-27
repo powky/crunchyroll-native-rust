@@ -129,7 +129,7 @@ Widevine service. The app takes whichever is there, and `crunchy.log` says which
 
 If video doesn't play on a newer TV, `drm.json` changes how the TV is told about the protected video without rebuilding
 the app. Put it next to `crunchy.log` (in `/media/developer/apps/usr/palm/data/com.crunchyroll.webos.native/`) and
-restart the app. Every key is optional; these are the values used on those TVs without it:
+restart the app. Every key is optional; these are the values used without it on those TVs (and the last two, on every TV):
 
 ```json
 { "library": "libwidevine-wrapper.so", "svpVersion": 40, "drmType": "WIDEVINE_MODULAR" }
