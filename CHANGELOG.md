@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.0 — 2026-12-26
+## 1.1.0 — 2026-12-27
 
 Most of this release comes from [zoeysmith37's fork](https://github.com/zoeysmith37/crunchyroll-native-rust)
 (1.0.5 to 1.4.0), reviewed, adjusted and tuned here. Thank you!
