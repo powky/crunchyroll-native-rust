@@ -39,6 +39,90 @@ impl Track {
     }
 }
 
+impl Track {
+    /// Moves every line `ms` later (earlier when negative).
+    pub fn shift(&mut self, ms: i64) {
+        let moved = |at: Duration| Duration::from_millis((at.as_millis() as i64 + ms).max(0) as u64);
+        for cue in &mut self.cues {
+            (cue.start, cue.end) = (moved(cue.start), moved(cue.end));
+        }
+        self.cues.retain(|cue| cue.end > cue.start);
+    }
+
+    /// When its dialogue starts, in milliseconds.
+    fn starts(&self) -> Vec<i64> {
+        self.cues.iter().filter(|cue| !cue.top).map(|cue| cue.start.as_millis() as i64).collect()
+    }
+}
+
+/// Two lines start together when they're this close (ms): translations don't split them quite alike.
+const TOGETHER: i64 = 150;
+/// A file is out of step from this much (ms): less could be the way it was timed.
+const OUT_OF_STEP: i64 = 1000;
+/// Looked for up to this far each way (ms), a step at a time.
+const FARTHEST: i64 = 60_000;
+const STEP: i64 = 100;
+/// Files with fewer lines (signs only, a dub's) say too little.
+const ENOUGH_LINES: usize = 40;
+
+/// The start in `others` (sorted) nearest to `at`, if it's together with it: how much later it is.
+fn together(at: i64, others: &[i64]) -> Option<i64> {
+    let next = others.partition_point(|other| *other < at);
+    let near = |index: usize| others.get(index).map(|other| other - at);
+    [next.checked_sub(1).and_then(near), near(next)].into_iter().flatten().min_by_key(|gap| gap.abs()).filter(|gap| gap.abs() <= TOGETHER)
+}
+
+/// The share of `starts` that, moved by `shift`, start together with one of `others`.
+fn fits(starts: &[i64], others: &[i64], shift: i64) -> f64 {
+    starts.iter().filter(|at| together(*at + shift, others).is_some()).count() as f64 / starts.len().max(1) as f64
+}
+
+/// The shift that brings the most of `starts` together with `others`, and the share it does.
+fn best_shift(starts: &[i64], others: &[i64]) -> (i64, f64) {
+    let (mut best, mut share) = (0i64, fits(starts, others, 0));
+    for shift in (-FARTHEST / STEP..=FARTHEST / STEP).map(|step| step * STEP) {
+        let fit = fits(starts, others, shift);
+        if fit > share || (fit == share && shift.abs() < best.abs()) {
+            (best, share) = (shift, fit);
+        }
+    }
+    // to the millisecond: the middle of what's left between the lines that start together
+    let mut left: Vec<i64> = starts.iter().filter_map(|at| together(at + best, others)).collect();
+    left.sort_unstable();
+    (best + left.get(left.len() / 2).copied().unwrap_or(0), share)
+}
+
+/// How much later (ms; earlier when negative) `track` has to go to be in step with the picture, when the same
+/// episode's files in other languages show it isn't: people talk when they talk, so lines start together in every
+/// language. Crunchyroll has files a whole number of seconds off, in the picture too when they're burned in.
+///
+/// The files vote. Those that fall into place with `track` as it is are with it; those that do once it's moved, all by
+/// the same, are against it, and `track` is moved when they're more (two at least). In a tie, the side with
+/// `original` is right: the place in `others` of the language Crunchyroll times first (English), if `track` isn't it.
+pub fn out_of_step(track: &Track, others: &[&Track], original: Option<usize>) -> Option<i64> {
+    let starts = track.starts();
+    if starts.len() < ENOUGH_LINES {
+        return None;
+    }
+    // what each says: how much later `track` should be, and the share of it that falls into place then
+    let votes: Vec<(usize, i64, f64)> = others
+        .iter()
+        .enumerate()
+        .filter_map(|(index, other)| {
+            let other = other.starts();
+            let (shift, share) = if other.len() < ENOUGH_LINES { return None } else { best_shift(&starts, &other) };
+            (share >= 0.5).then_some((index, shift, share))
+        })
+        .collect();
+    let with = 1 + votes.iter().filter(|(_, shift, _)| shift.abs() < OUT_OF_STEP).count();
+    let side = |shift: i64| votes.iter().filter(move |(_, other, _)| (other - shift).abs() <= 2 * TOGETHER);
+    let against = votes.iter().filter(|(_, shift, _)| shift.abs() >= OUT_OF_STEP);
+    // the biggest side, and in it the file that fits best
+    let &(_, shift, share) = against.max_by(|a, b| side(a.1).count().cmp(&side(b.1).count()).then(a.2.total_cmp(&b.2)))?;
+    let (count, has_original) = (side(shift).count(), side(shift).any(|(index, ..)| Some(*index) == original));
+    (share >= 0.6 && count >= 2 && (count > with || (count == with && has_original))).then_some(shift)
+}
+
 /// Reads a subtitle file in `format` ("ass", "vtt"; anything else is tried as both).
 pub fn parse(data: &[u8], format: &str) -> Result<Track> {
     let text = String::from_utf8_lossy(data);
@@ -298,6 +382,61 @@ Dialogue: 0,1:02:03.04,1:02:04.00,Default,,0,0,0,,Late\r
         assert_eq!(at(3500), vec!["Hello, world!\nSecond line", "The top style"], "overlapping cues both show");
         assert!(at(4000).iter().all(|text| text != "Hello, world!\nSecond line"), "the end is exclusive");
         assert!(at(5500).is_empty());
+    }
+
+    /// An episode's worth of lines, 2 to 9 s apart; `every`: a translation that joins some of them.
+    fn episode(shift: i64, every: usize) -> Track {
+        let (mut at, mut seed) = (20_000i64, 7u64);
+        let mut cues = Vec::new();
+        for index in 0..320usize {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            at += 2000 + (seed >> 33) as i64 % 7000;
+            if index % every != every - 1 {
+                // timed by hand: a few frames either way
+                let start = Duration::from_millis((at + shift + (seed >> 40) as i64 % 80 * (every as i64 % 2)).max(0) as u64);
+                cues.push(Cue { start, end: start + Duration::from_millis(1500), text: format!("line {index}"), top: false });
+            }
+        }
+        Track { cues }
+    }
+
+    #[test]
+    fn a_file_out_of_step_with_the_others_is_told_by_how_much() {
+        // Dragon Ball Super 77 in Spanish: 15.1 s early, burned in too
+        let (english, portuguese, french) = (episode(0, 50), episode(-80, 9), episode(60, 4));
+        let spanish = episode(-15_113, 13);
+        let shift = out_of_step(&spanish, &[&english, &portuguese, &french], Some(0)).expect("it's out of step");
+        assert!((shift - 15_113).abs() <= 80, "{shift}");
+        let mut fixed = spanish.clone();
+        fixed.shift(shift);
+        assert_eq!(out_of_step(&fixed, &[&english, &portuguese], Some(0)), None, "in step once moved");
+        let late = out_of_step(&episode(3000, 13), &[&english, &portuguese], Some(0));
+        assert!(late.is_some_and(|ms| (ms + 3000).abs() <= 80), "late ones too: {late:?}");
+    }
+
+    #[test]
+    fn in_a_tie_the_original_language_is_right() {
+        // Dragon Ball Super 78: Spanish and French 15 s early, English and Portuguese in step
+        let (english, portuguese) = (episode(0, 50), episode(-80, 9));
+        let (spanish, french) = (episode(-15_000, 13), episode(-14_960, 4));
+        assert!(out_of_step(&spanish, &[&english, &portuguese, &french], Some(0)).is_some_and(|ms| (ms - 15_000).abs() <= 80));
+        assert!(out_of_step(&french, &[&english, &portuguese, &spanish], Some(0)).is_some());
+        assert_eq!(out_of_step(&english, &[&portuguese, &spanish, &french], None), None, "English isn't moved in a tie");
+        assert_eq!(out_of_step(&portuguese, &[&english, &spanish, &french], Some(0)), None, "nor who's with it");
+        assert_eq!(out_of_step(&spanish, &[&portuguese, &french, &episode(-80, 7)], None).map(|ms| ms / 1000), None, "two and two, and no English");
+    }
+
+    #[test]
+    fn a_file_is_left_alone_unless_its_certain() {
+        let (english, portuguese) = (episode(0, 50), episode(-80, 9));
+        assert_eq!(out_of_step(&episode(40, 13), &[&english, &portuguese], Some(0)), None, "in step");
+        assert_eq!(out_of_step(&episode(-600, 13), &[&english, &portuguese], Some(0)), None, "a style of timing, not a mistake");
+        let spanish = episode(-15_000, 13);
+        assert_eq!(out_of_step(&spanish, &[&english], Some(0)), None, "one against one: which is off?");
+        assert_eq!(out_of_step(&english, &[&spanish, &episode(9000, 9)], None), None, "all three differ");
+        let few = Track { cues: spanish.cues[..20].to_vec() };
+        assert_eq!(out_of_step(&few, &[&english, &portuguese], Some(0)), None, "a few signs say too little");
+        assert_eq!(out_of_step(&spanish, &[], None), None);
     }
 
     #[test]

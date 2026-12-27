@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use crunchy_core::crunchyroll_rs::Crunchyroll;
+#[cfg(target_os = "linux")]
 use crunchy_core::crunchyroll_rs::media::Stream;
 use crunchy_player::Status;
 
@@ -25,6 +26,8 @@ pub struct Wanted {
     pub drawn: bool,
     /// the quality follows the network (up to `max_height`), else the best up to `max_height` throughout
     pub adaptive: bool,
+    /// subtitles Crunchyroll has out of step with the picture are put right (drawn, as burned-in ones can't be moved)
+    pub fix_subtitles: bool,
 }
 
 /// A subtitle file the app can draw.
@@ -121,6 +124,82 @@ impl Tracks {
         let wanted = self.subtitle.as_deref()?;
         stream.hard_subs.keys().find(|locale| locale.to_string() == wanted).cloned()
     }
+}
+
+/// The files `sub` is checked against: other languages of the same video, the ones most have first.
+fn witnesses(soft: &[SoftSub], sub: &SoftSub) -> Vec<SoftSub> {
+    const FIRST: [&str; 6] = ["en-US", "pt-BR", "es-419", "fr-FR", "de-DE", "it-IT"];
+    let mut others: Vec<SoftSub> = soft.iter().filter(|other| other.locale != sub.locale).cloned().collect();
+    others.sort_by_key(|other| FIRST.iter().position(|locale| *locale == other.locale).unwrap_or(FIRST.len()));
+    others.truncate(5);
+    others
+}
+
+async fn read_subtitles(http: &reqwest::Client, sub: &SoftSub) -> Result<crunchy_core::subtitles::Track> {
+    let bytes = http.get(&sub.url).send().await?.error_for_status()?.bytes().await?;
+    let format = sub.format.clone();
+    tokio::task::spawn_blocking(move || crunchy_core::subtitles::parse(&bytes, &format)).await?
+}
+
+/// `sub`'s lines, put in step with the picture when `fix` and the video's other languages show they aren't; and by how
+/// much (ms). A file that can't be checked is as it comes.
+pub async fn subtitles(
+    http: &reqwest::Client,
+    sub: &SoftSub,
+    soft: &[SoftSub],
+    fix: bool,
+) -> Result<(Arc<crunchy_core::subtitles::Track>, Option<i64>)> {
+    type Read = (String, Arc<crunchy_core::subtitles::Track>, Option<i64>);
+    // the one read last: opening the video checks it, and then the page asks for it
+    static LAST: std::sync::Mutex<Option<Read>> = std::sync::Mutex::new(None);
+    let key = format!("{fix} {}", sub.url);
+    if let Some((_, track, shift)) = LAST.lock().unwrap().as_ref().filter(|(held, ..)| *held == key) {
+        return Ok((track.clone(), *shift));
+    }
+    let others = if fix { witnesses(soft, sub) } else { Vec::new() };
+    let read = futures_util::future::join_all(others.iter().map(|other| read_subtitles(http, other)));
+    let (track, read) = tokio::join!(read_subtitles(http, sub), read);
+    let mut track = track?;
+    let others: Vec<_> = others.into_iter().zip(read).filter_map(|(other, read)| Some((other.locale, read.ok()?))).collect();
+    let (track, shift) = tokio::task::spawn_blocking(move || {
+        let shift = crunchy_core::subtitles::out_of_step(
+            &track,
+            &others.iter().map(|(_, other)| other).collect::<Vec<_>>(),
+            // what Crunchyroll times first, and translates the rest from
+            others.iter().position(|(locale, _)| locale == "en-US"),
+        );
+        if let Some(ms) = shift {
+            track.shift(ms);
+        }
+        (Arc::new(track), shift)
+    })
+    .await?;
+    if let Some(ms) = shift {
+        eprintln!("player: the {} subtitles are {:.1} s out of step with the other languages'; moved", sub.locale, ms as f64 / 1000.0);
+    }
+    *LAST.lock().unwrap() = Some((key, track.clone(), shift));
+    Ok((track, shift))
+}
+
+/// How long opening a video waits to know whether its subtitles are in step.
+#[cfg(target_os = "linux")]
+const CHECK_FOR: Duration = Duration::from_millis(1500);
+
+/// `wanted`, with the subtitles drawn rather than burned in when the ones burned in are out of step.
+#[cfg(target_os = "linux")]
+async fn in_step(http: &reqwest::Client, stream: &Stream, wanted: &Wanted) -> Wanted {
+    let mut wanted = wanted.clone();
+    if wanted.drawn || !wanted.fix_subtitles {
+        return wanted;
+    }
+    let drawn = Tracks::of("", stream, &Wanted { drawn: true, ..wanted.clone() });
+    if let Some(sub) = &drawn.drawn {
+        let started = std::time::Instant::now();
+        let checked = tokio::time::timeout(CHECK_FOR, subtitles(http, sub, &drawn.soft, true)).await;
+        wanted.drawn = matches!(checked, Ok(Ok((_, Some(_)))));
+        crunchy_player::debug_log!("player: subtitles checked in {:?}", started.elapsed());
+    }
+    wanted
 }
 
 /// A stream being played; dropping it stops playback, then releases the stream.
@@ -261,7 +340,7 @@ impl Drop for StreamHandle {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub async fn open(_: &Crunchyroll, _: &str, _: &Wanted, _: Option<Arc<StreamHandle>>) -> Result<Playback> {
+pub async fn open(_: &reqwest::Client, _: &Crunchyroll, _: &str, _: &Wanted, _: Option<Arc<StreamHandle>>) -> Result<Playback> {
     // a key of the interface's table: the screen says it in its language
     anyhow::bail!(crate::app::i18n::Text::Key("Videos play on the TV"))
 }
@@ -299,6 +378,7 @@ pub async fn warm(crunchy: &Crunchyroll, content_id: &str, audio: Option<&str>) 
 
 #[cfg(target_os = "linux")]
 pub async fn open(
+    http: &reqwest::Client,
     crunchy: &Crunchyroll,
     content_id: &str,
     wanted: &Wanted,
@@ -312,7 +392,7 @@ pub async fn open(
     if let Some(handle) = reuse.filter(|handle| handle.id == content_id)
         && let Some(stream) = handle.stream.as_ref()
     {
-        let tracks = Tracks::of(&handle.id, stream, wanted);
+        let tracks = Tracks::of(&handle.id, stream, &in_step(http, stream, wanted).await);
         let bif = bif_link(&stream.bifs);
         let burn = tracks.burned(stream);
         let player = tv::start(crunchy, &handle.id, stream, burn, wanted.max_height, wanted.adaptive, wanted.from).await?;
@@ -339,12 +419,13 @@ pub async fn open(
     };
     let stream = stream.context("asking for the stream")?;
     eprintln!("player: stream answered in {:?}", started.elapsed());
-    let tracks = Tracks::of(&id, &stream, wanted);
-    let bif = bif_link(&stream.bifs);
-    eprintln!("player: seek thumbnails {}", if bif.is_some() { "in the stream" } else { "none" });
-    let burn = tracks.burned(&stream);
+    // held from here on: given up halfway, it's released
     let handle = Arc::new(StreamHandle { id: id.clone(), stream: Some(stream), runtime: tokio::runtime::Handle::current() });
     let stream = handle.stream.as_ref().expect("stream");
+    let bif = bif_link(&stream.bifs);
+    eprintln!("player: seek thumbnails {}", if bif.is_some() { "in the stream" } else { "none" });
+    let tracks = Tracks::of(&id, stream, &in_step(http, stream, wanted).await);
+    let burn = tracks.burned(stream);
     let player = tv::start(crunchy, &id, stream, burn, wanted.max_height, wanted.adaptive, wanted.from).await?;
     Ok(Playback { player, tracks, bif, stream: Some(handle) })
 }

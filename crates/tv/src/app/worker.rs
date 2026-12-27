@@ -85,8 +85,8 @@ pub enum Command {
     Play { id: String, wanted: Wanted, request: u64 },
     /// the player closed: no request up to this one is wanted any more
     StopPlay { request: u64 },
-    /// a subtitle file to draw (its link and format)
-    Subtitles { url: String, format: String },
+    /// a subtitle file to draw, and the video's others to check it against (`fix`)
+    Subtitles { sub: player::SoftSub, soft: Vec<player::SoftSub>, fix: bool },
     /// where an episode or movie was left, in seconds
     SavePlayhead { id: String, seconds: u32 },
     /// the episode after (or before) this one
@@ -168,8 +168,8 @@ pub enum Event {
     Playback(String, u64, Arc<Playback>),
     /// it couldn't be played (its id, the request, why)
     PlaybackFailed(String, u64, Text),
-    /// a subtitle file, read (by its link)
-    Subtitles(String, Arc<crunchy_core::subtitles::Track>),
+    /// a subtitle file, read (by its link), and how much later its lines were moved to be in step (ms)
+    Subtitles(String, Arc<crunchy_core::subtitles::Track>, Option<i64>),
     SubtitlesFailed(String),
     /// the episode after (or before) the one with this id, if there's one; `failed`: it couldn't be looked up (so
     /// `None` doesn't mean there's none)
@@ -799,23 +799,16 @@ async fn handle(shared: &Arc<Shared>, command: Command) -> Result<()> {
         },
         Command::Play { id, wanted, request } => play(shared, id, wanted, request).await,
         Command::StopPlay { request } => shared.plays.stop(request),
-        Command::Subtitles { url, format } => {
-            let read = async {
-                let bytes = fetch(&shared.http, &url).await?;
-                tokio::task::spawn_blocking(move || crunchy_core::subtitles::parse(&bytes, &format)).await?
+        Command::Subtitles { sub, soft, fix } => match player::subtitles(&shared.http, &sub, &soft, fix).await {
+            Ok((track, moved)) => {
+                eprintln!("crunchy: subtitles: {} lines", track.cues.len());
+                let _ = shared.events.send(Event::Subtitles(sub.url, track, moved));
             }
-            .await;
-            match read {
-                Ok(track) => {
-                    eprintln!("crunchy: subtitles: {} lines", track.cues.len());
-                    let _ = shared.events.send(Event::Subtitles(url, Arc::new(track)));
-                }
-                Err(error) => {
-                    let _ = shared.events.send(Event::SubtitlesFailed(url));
-                    return Err(error);
-                }
+            Err(error) => {
+                let _ = shared.events.send(Event::SubtitlesFailed(sub.url));
+                return Err(error);
             }
-        }
+        },
         Command::Warm { id, audio } => player::warm(&crunchy(shared).await?, &id, audio.as_deref()).await,
         // the player's own requests go on quietly when they fail: the video plays on without them
         Command::SavePlayhead { id, seconds } => {
@@ -1013,14 +1006,14 @@ async fn play(shared: &Arc<Shared>, id: String, wanted: Wanted, request: u64) {
     };
     let reuse = shared.open_stream.lock().unwrap().upgrade().filter(|handle| handle.id() == id);
     let task = {
-        let (id, wanted) = (id.clone(), wanted.clone());
+        let (id, wanted, http) = (id.clone(), wanted.clone(), shared.http.clone());
         tokio::spawn(async move {
             let reused = reuse.is_some();
-            match player::open(&crunchy, &id, &wanted, reuse).await {
+            match player::open(&http, &crunchy, &id, &wanted, reuse).await {
                 // the session may have run out meanwhile: a fresh one
                 Err(error) if reused => {
                     eprintln!("crunchy: playing again from the open stream failed ({error:#}); opening it anew");
-                    player::open(&crunchy, &id, &wanted, None).await
+                    player::open(&http, &crunchy, &id, &wanted, None).await
                 }
                 opened => opened,
             }

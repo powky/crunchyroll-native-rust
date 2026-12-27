@@ -85,12 +85,18 @@ async fn timing(stream: &Stream) -> Result<()> {
         let bytes = reqwest::get(&sub.url).await?.error_for_status()?.bytes().await?;
         let track = crunchy_core::subtitles::parse(&bytes, &sub.format)?;
         let starts: Vec<i64> = track.cues.iter().filter(|cue| !cue.top).map(|cue| cue.start.as_millis() as i64).collect();
-        tracks.push((sub.locale.to_string(), starts));
+        tracks.push((sub.locale.to_string(), starts, track));
     }
-    tracks.sort();
-    let reference = tracks.iter().find(|(locale, _)| locale == "en-US").or(tracks.first()).cloned().context("no subtitles")?;
+    tracks.sort_by(|a, b| a.0.cmp(&b.0));
+    let reference = tracks.iter().find(|(locale, ..)| locale == "en-US").or(tracks.first()).cloned().context("no subtitles")?;
     log(&format!("duration of the video and languages burned in: {:?}", stream.hard_subs.keys().map(|l| l.to_string()).collect::<Vec<_>>()));
-    for (locale, starts) in &tracks {
+    for (locale, starts, track) in &tracks {
+        let others: Vec<_> = tracks.iter().filter(|(other, ..)| other != locale).collect();
+        let moved = crunchy_core::subtitles::out_of_step(
+            track,
+            &others.iter().map(|(.., other)| other).collect::<Vec<_>>(),
+            others.iter().position(|(other, ..)| other == "en-US"),
+        );
         // the shift that lines up the most starts (within 0.15 s), looked for a minute each way
         let best = (-600..=600i64)
             .map(|step| step * 100)
@@ -106,7 +112,7 @@ async fn timing(stream: &Stream) -> Result<()> {
             .unwrap_or_default();
         let at = |index: usize| starts.get(index).map_or(0.0, |ms| *ms as f64 / 1000.0);
         log(&format!(
-            "{locale}: {} lines, first at {:.2} {:.2} {:.2} s, last at {:.2} s; {:.1} s from {} fits {} lines",
+            "{locale}: {} lines, first at {:.2} {:.2} {:.2} s, last at {:.2} s; {:.1} s from {} fits {} lines; the app moves it {moved:?} ms",
             starts.len(), at(0), at(1), at(2), at(starts.len().saturating_sub(1)), -best.2 as f64 / 1000.0, reference.0, best.0
         ));
     }
