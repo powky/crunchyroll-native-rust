@@ -16,7 +16,7 @@ Most of this release comes from [zoeysmith37's fork](https://github.com/zoeysmit
   own styling, choose Settings → Playback → Subtitles → "Burned into the video"; that's also what plays in languages the
   fonts haven't got.
 - **Subtitles that Crunchyroll has out of sync are put right.** Some episodes have a language whole seconds off (Dragon
-  Ball Super 77 and 78 in Spanish are 15 s early, burned in too). The app compares it with the episode's other
+  Ball Super 77 and 78 in Spanish are 15s early, burned in too). The app compares it with the episode's other
   languages and moves it when they agree, and says so on screen. When it isn't certain it leaves them as they are.
 - **Automatic quality that follows the network.** It starts at 1080p and only drops when the network can't keep up:
   with plenty of video ready, one slow moment is waited out. It goes back up once the network has recovered. A fixed
@@ -34,10 +34,10 @@ Most of this release comes from [zoeysmith37's fork](https://github.com/zoeysmit
 - **Video stays encrypted all the way to the TV's secure decoder.** It used to go through the app's memory already
   decrypted on its way to the TV's player; now LG's library wraps it for the TV's secure video path, as on newer TVs.
 - The player's buttons no longer show their names, unless Settings say so, and quality is an HD box instead of a gear.
-- Holding an arrow on the seek bar speeds up much faster: a whole episode takes about 3.5 s.
+- Holding an arrow on the seek bar speeds up much faster: a whole episode takes about 3.5s.
 - Changing burned-in subtitles or the quality is faster: it plays from the stream already open, without taking a
   second one from the account.
-- Faster to Home, and less work for the TV's processor while a video plays.
+- One request fewer on the way to Home.
 - "4K (2160p)" is gone from Video quality: Crunchyroll's streams stop at 1080p, so it never did anything.
 
 ### Fixed
