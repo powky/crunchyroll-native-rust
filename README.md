@@ -14,6 +14,10 @@ and video plays through the TV's own Widevine CDM and media pipeline.
 <a href="#faq">FAQ</a>
 </p>
 
+<p align="center">
+<a href="https://tolgakurtuluss.github.io/awesome-webos/"><img src="https://img.shields.io/badge/Available_on-Awesome_webOS-fc60a8?style=flat-square&logo=awesomelists&logoColor=white" alt="Available on Awesome webOS"></a>
+</p>
+
 ![Home](docs/screenshots/home.jpg)
 
 | Series page | Seek thumbnails |
